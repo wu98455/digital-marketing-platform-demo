@@ -3,8 +3,7 @@ import { PageContainer, ProTable } from '@ant-design/pro-components';
 import { history, request } from '@umijs/max';
 import { Space, Tag, Tooltip, Typography } from 'antd';
 import React, { useRef } from 'react';
-import CenterTags from '@/components/CenterTags';
-import { MARKETING_CENTERS } from '@/utils/centers';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 
 type ActivityExecRecord = {
@@ -18,7 +17,6 @@ type ActivityExecRecord = {
   targetCount: number;
   reachSuccess: number;
   reachFail: number;
-  centers?: string[];
 };
 
 const statusColor: Record<string, string> = {
@@ -58,13 +56,6 @@ const ActivityExecRecordPage: React.FC = () => {
       valueEnum: { 全部: { text: '全部' }, 是: { text: '是' }, 否: { text: '否' } },
     },
     {
-      title: '平台',
-      dataIndex: 'centerSearch',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
-    },
-    {
       title: '开始时间',
       dataIndex: 'startAtRange',
       hideInTable: true,
@@ -102,17 +93,6 @@ const ActivityExecRecordPage: React.FC = () => {
       search: false,
       width: 100,
       render: (_, row) => <Tag color={statusColor[row.status] || 'default'}>{row.status}</Tag>,
-    },
-    {
-      title: '平台',
-      dataIndex: 'centers',
-      search: false,
-      width: 180,
-      render: (_, row) => {
-        const n = Number(String(row.activityId).replace(/\D/g, '') || 0);
-        const fallback = [MARKETING_CENTERS[n % MARKETING_CENTERS.length]];
-        return <CenterTags centers={row.centers?.length ? row.centers : fallback} />;
-      },
     },
     {
       title: '开始时间',
@@ -175,7 +155,9 @@ const ActivityExecRecordPage: React.FC = () => {
   return (
     <PageContainer title={false}>
       <ProTable<ActivityExecRecord>
-        headerTitle="活动执行记录（近1个月）"
+        headerTitle={
+          <PageLogicTitle title="活动执行记录（近1个月）" moduleId="node-record" />
+        }
         actionRef={actionRef}
         rowKey="id"
         columns={columns}
@@ -194,7 +176,6 @@ const ActivityExecRecordPage: React.FC = () => {
                 params.periodicSearch && params.periodicSearch !== '全部'
                   ? params.periodicSearch
                   : undefined,
-              center: params.centerSearch,
               startAtRange: range?.length === 2 ? range.join(',') : undefined,
             },
           });

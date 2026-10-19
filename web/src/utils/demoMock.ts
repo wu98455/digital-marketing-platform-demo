@@ -94,8 +94,7 @@ function toCurrentUser(username: string): API.CurrentUser {
   const user = findUserByUsername(username);
   const role = user ? getRoleById(user.roleId) : getRoleById('admin');
   const profile = getAccountProfile(username);
-  const access =
-    user?.roleId === 'admin' ? 'admin' : user?.roleId === 'tagger' ? 'tagger' : 'marketer';
+  const access = user?.roleId === 'admin' ? 'admin' : 'user';
   return {
     name: user?.name || username,
     avatar:
@@ -121,10 +120,14 @@ export async function demoLogin(body: API.LoginParams): Promise<API.LoginResult>
   const username = String(body.username || '');
   const password = String(body.password || '');
 
-  // 兼容旧演示账号：user/ant.design → marketer
+  // 兼容旧演示账号：user/ant.design → customer
   let user = findUserByUsername(username);
   if (!user && username === 'user' && password === 'ant.design') {
-    user = findUserByUsername('marketer');
+    user = findUserByUsername('customer');
+  }
+  // 兼容旧账号名
+  if (!user && (username === 'tagger' || username === 'marketer') && password === '123456') {
+    user = findUserByUsername(username === 'tagger' ? 'customer' : 'ops');
   }
   // 兜底：用户表异常时仍保证 demo/admin 可登录
   if (!user && username === 'demo' && password === '123456') {
@@ -135,7 +138,7 @@ export async function demoLogin(body: API.LoginParams): Promise<API.LoginResult>
       password: '123456',
       status: '启用',
       roleId: 'admin',
-      approverIds: ['WangSiyi', 'JiangYajuan', 'marketer'],
+      approverIds: ['WangSiyi', 'JiangYajuan', 'customer'],
       allowSelfApprove: true,
     };
   }
@@ -212,7 +215,7 @@ export async function demoCurrentUser(): Promise<{ data: API.CurrentUser }> {
   const mapped =
     username === 'admin' || username === 'user'
       ? username === 'user'
-        ? 'marketer'
+        ? 'customer'
         : 'demo'
       : username;
   if (mapped !== username) setDemoAuth(mapped);

@@ -2,101 +2,197 @@ import type { ActiveDimKey, DimKey } from '@/utils/tagRuleTypes';
 
 export type FilterOption = { key: string; label: string };
 
-/** 各维度可选筛选项（不含行为动作的联动附属字段；不含已下线 product/combo） */
+/** 订单维弹窗分组：商品 / 订单 / 汇总 */
+export type OrderFilterSection = {
+  key: 'product' | 'orderBiz' | 'summary';
+  label: string;
+  items: FilterOption[];
+};
+
+/**
+ * 订单维 · 弹窗分组清单（商品 / 订单 / 汇总）
+ */
+export const ORDER_FILTER_SECTIONS: OrderFilterSection[] = [
+  {
+    key: 'product',
+    label: '商品',
+    items: [
+      { key: 'productName', label: '商品名称' },
+      { key: 'productId', label: '商品ID' },
+      { key: 'productCategory', label: '商品类别' },
+      { key: 'productClassify', label: '商品分类' },
+      { key: 'supplierId', label: '供应商' },
+      { key: 'productTags', label: '商品标签' },
+    ],
+  },
+  {
+    key: 'orderBiz',
+    label: '订单',
+    items: [
+      { key: 'orderStatus', label: '订单状态' },
+      { key: 'createTimeRange', label: '下单时间' },
+      { key: 'payTimeRange', label: '付款时间' },
+      { key: 'refundApplyTimeRange', label: '退款申请时间' },
+      { key: 'orderSource', label: '订单来源' },
+      { key: 'thirdPartyPlatforms', label: '订单第三方平台' },
+      { key: 'orderAmount', label: '订单金额' },
+      { key: 'orderAmountAfterRefund', label: '订单金额（扣除退款）' },
+      { key: 'storedValuePayAmount', label: '储值卡支付金额' },
+      { key: 'pointsDeductAmount', label: '积分抵扣金额' },
+      { key: 'orderDiscountAmount', label: '订单优惠金额' },
+      { key: 'buyQuantity', label: '购买数量' },
+    ],
+  },
+  {
+    key: 'summary',
+    label: '汇总',
+    items: [
+      { key: 'summaryOrderAmount', label: '订单金额' },
+      { key: 'summaryOrderAmountAfterRefund', label: '订单金额(扣除退款)' },
+      { key: 'successRefundAmount', label: '成功退款金额' },
+      { key: 'avgOrderAmount', label: '平均每次订单金额' },
+      { key: 'avgOrderAmountAfterRefund', label: '平均每次订单金额(扣除退款)' },
+      { key: 'maxOrderAmount', label: '单笔订单最大订单金额' },
+      { key: 'maxOrderAmountAfterRefund', label: '单笔订单最大订单金额(扣除退款)' },
+      { key: 'firstOrderTimeRange', label: '第一次下单时间' },
+      { key: 'firstPayTimeRange', label: '第一次支付时间' },
+      { key: 'lastOrderTimeRange', label: '最后一次下单时间' },
+      { key: 'lastPayTimeRange', label: '最后一次支付时间' },
+      { key: 'purchaseCount', label: '购买次数' },
+      { key: 'payCount', label: '支付次数' },
+      { key: 'purchaseOrderCount', label: '购买订单数' },
+      { key: 'payOrderCount', label: '支付订单数' },
+      { key: 'purchaseItemCount', label: '购买件数' },
+      { key: 'avgPurchaseItemCount', label: '平均每次购买件数' },
+      { key: 'refundCount', label: '退款次数' },
+      { key: 'storedValueShoppingAmount', label: '储值卡购物金额' },
+    ],
+  },
+];
+
+/** 专题活动维 · 上方扁平筛选项（弹窗不分组） */
+export const CAMPAIGN_BASE_FILTERS: FilterOption[] = [
+  { key: 'visitTimeRange', label: '访问时间' },
+  { key: 'channelCodes', label: '渠道编码' },
+  { key: 'channelNames', label: '渠道名称' },
+  { key: 'specialNames', label: '专题名称' },
+  { key: 'promoteTypes', label: '推广类型' },
+  { key: 'campaignTags', label: '活动标签' },
+  { key: 'hasParticipated', label: '是否参与' },
+];
+
+/** 专题活动维 · 汇总类 */
+export const CAMPAIGN_SUMMARY_FILTERS: FilterOption[] = [
+  { key: 'visitCount', label: '访问次数' },
+  { key: 'participateCount', label: '参与次数' },
+  { key: 'visitActivityCount', label: '访问活动的数量' },
+  { key: 'participateActivityCount', label: '参与活动的数量' },
+];
+
+/** 储值卡维 · 上方扁平筛选项（弹窗不分组） */
+export const STORED_VALUE_BASE_FILTERS: FilterOption[] = [
+  { key: 'operateTimeRange', label: '操作时间' },
+  { key: 'rechargeType', label: '充值类型' },
+  { key: 'operateTypes', label: '操作类型' },
+  { key: 'memberCompany', label: '会员单位' },
+  { key: 'expireTimeRange', label: '到期时间' },
+];
+
+/** 储值卡维 · 汇总类 */
+export const STORED_VALUE_SUMMARY_FILTERS: FilterOption[] = [
+  { key: 'latestRechargeRange', label: '最近充值时间' },
+  { key: 'earliestRechargeRange', label: '最早充值时间' },
+];
+
+/** 用户行为维 · 上方扁平筛选项（弹窗不分组） */
+export const USER_BEHAVIOR_BASE_FILTERS: FilterOption[] = [
+  { key: 'timeRange', label: '时间范围' },
+  { key: 'browseProducts', label: '浏览商品详情' },
+  { key: 'cartProducts', label: '加购' },
+  { key: 'aiAssistantKeywords', label: '使用AI助手' },
+  { key: 'searchKeywords', label: '搜索' },
+];
+
+/** 浏览商品详情汇总（须已选「浏览商品详情」） */
+export const USER_BEHAVIOR_BROWSE_SUMMARY_FILTERS: FilterOption[] = [
+  { key: 'totalBrowseDuration', label: '总浏览时长' },
+  { key: 'browseCount', label: '浏览次数' },
+  { key: 'avgBrowseDuration', label: '次均浏览时长' },
+  { key: 'maxBrowseDuration', label: '单次最大浏览时长' },
+  { key: 'browseProductCount', label: '浏览商品数量' },
+  { key: 'avgProductBrowseDuration', label: '商品平均浏览时长' },
+  { key: 'maxScrollDistance', label: '单次最大滑动距离' },
+];
+
+/** 访问小程序汇总（须已选「时间范围」；访问次数按天去重） */
+export const USER_BEHAVIOR_VISIT_SUMMARY_FILTERS: FilterOption[] = [
+  { key: 'totalVisitCount', label: '总访问次数' },
+  { key: 'totalStayDuration', label: '总停留时长' },
+  { key: 'totalVisitPageCount', label: '总访问页面数量' },
+];
+
+/** 用户行为维 · 汇总类（浏览商品详情汇总 + 访问小程序汇总） */
+export const USER_BEHAVIOR_SUMMARY_FILTERS: FilterOption[] = [
+  ...USER_BEHAVIOR_BROWSE_SUMMARY_FILTERS,
+  ...USER_BEHAVIOR_VISIT_SUMMARY_FILTERS,
+];
+
+export const USER_BEHAVIOR_BROWSE_SUMMARY_KEYS = USER_BEHAVIOR_BROWSE_SUMMARY_FILTERS.map(
+  (i) => i.key,
+);
+export const USER_BEHAVIOR_VISIT_SUMMARY_KEYS = USER_BEHAVIOR_VISIT_SUMMARY_FILTERS.map(
+  (i) => i.key,
+);
+
+/**
+ * 各维度可选筛选项（不含行为动作的联动附属字段；
+ * 不含已下线 product/combo/points；已按数仓「不支撑清单」剔除无源字段）。
+ */
 export const DIM_FILTER_CATALOG: Record<ActiveDimKey, FilterOption[]> = {
   member: [
-    { key: 'customerCompany', label: '数据范围/公司' },
     { key: 'gender', label: '性别' },
-    { key: 'birthdayMonths', label: '生日月份' },
+    { key: 'birthday', label: '生日' },
     { key: 'age', label: '年龄' },
-    { key: 'region', label: '地区' },
-    { key: 'buyCompany', label: '买过的公司' },
-    { key: 'buyType', label: '买过的产品类型' },
-    { key: 'firstBuyCompany', label: '首次购买公司' },
-    { key: 'latestBuyCompany', label: '最后购买公司' },
+    { key: 'constellations', label: '星座' },
+    { key: 'regionPath', label: '地区' },
     { key: 'registrationRange', label: '注册时间' },
-    { key: 'levelId', label: '成长值等级' },
-    { key: 'vipCard', label: '会员卡' },
-    { key: 'createOrderNoType', label: '下单次数档' },
-    { key: 'userType', label: '账户类型' },
-    { key: 'phone', label: '手机号' },
+    { key: 'regChannelCode', label: '注册渠道编码' },
+    { key: 'regChannelName', label: '注册渠道名称' },
+    { key: 'memberIdentity', label: '会员身份' },
+    { key: 'memberLevels', label: '会员等级' },
+    { key: 'hasWecom', label: '是否添加企微' },
+    { key: 'storedValueBalance', label: '储值卡余额' },
+    { key: 'availablePoints', label: '可用积分' },
   ],
-  order: [
-    { key: 'ticketOrderPaymentId', label: '主订单编号' },
-    { key: 'orderCode', label: '订单编号' },
-    { key: 'orderStatus', label: '订单状态' },
-    { key: 'userType', label: '用户类型' },
-    { key: 'buyTicketPhone', label: '手机号' },
-    { key: 'salesMethod', label: '售卖方式' },
-    { key: 'sessionType', label: '规格类型' },
-    { key: 'projectName', label: '商品名称' },
-    { key: 'categorysId', label: '分类' },
-    { key: 'supplierId', label: '供应商' },
-    { key: 'productTags', label: '商品标签' },
-    { key: 'supplierTags', label: '供应商标签' },
-    { key: 'createTimeRange', label: '下单日期' },
-    { key: 'refuseTimeRange', label: '退单日期' },
-    { key: 'verificationRange', label: '完成日期' },
-    { key: 'sourceProject', label: '商品来源' },
-    { key: 'orderType', label: '销售渠道' },
-    { key: 'activityType', label: '订单类型' },
-    { key: 'isDistributionNew', label: '是否分销订单' },
-    { key: 'distributionUserName', label: '分销人姓名' },
-    { key: 'lifeCycle', label: '客户生命周期' },
-    { key: 'amount', label: '购买金额' },
-    { key: 'frequency', label: '购买次数' },
-    { key: 'avgUnitPrice', label: '平均客单价' },
-    { key: 'customerBuyGoodsName', label: '购买商品名称' },
-  ],
+  order: ORDER_FILTER_SECTIONS.flatMap((s) => s.items),
   campaign: [
-    { key: 'channelName', label: '渠道名称' },
-    { key: 'promoteType', label: '推广类型' },
-    { key: 'activityType', label: '活动类型' },
-    { key: 'campaignTags', label: '活动标签' },
-    { key: 'hasOrder', label: '是否成交' },
+    ...CAMPAIGN_BASE_FILTERS,
+    ...CAMPAIGN_SUMMARY_FILTERS,
   ],
   coupon: [
-    { key: 'name', label: '券名称' },
-    { key: 'discountType', label: '券类型' },
-    { key: 'status', label: '券状态' },
-  ],
-  points: [
-    { key: 'projectName', label: '积分商品' },
-    { key: 'integralBalance', label: '可用积分' },
-    { key: 'hasPointsAccount', label: '是否有积分账户' },
-    { key: 'salesMethod', label: '售卖方式' },
+    { key: 'couponNames', label: '券名称' },
+    { key: 'discountTypes', label: '券类型' },
+    { key: 'writeOffStatus', label: '是否核销' },
+    { key: 'expireTime', label: '到期时间' },
+    { key: 'receiveTimeRange', label: '领取时间' },
+    { key: 'specialNames', label: '专题名称' },
   ],
   storedValue: [
-    { key: 'orderNumber', label: '优品订单号' },
-    { key: 'prodName', label: '商品名称' },
-    { key: 'userPhone', label: '手机号' },
-    { key: 'status', label: '订单状态' },
-    { key: 'isMember', label: '是否会员' },
-    { key: 'companyName', label: '单位名称' },
-    { key: 'balanceLevel', label: '卡余额' },
-    { key: 'vipCard', label: '会员卡' },
-    { key: 'cardName', label: '卡名称关键词' },
+    ...STORED_VALUE_BASE_FILTERS,
+    ...STORED_VALUE_SUMMARY_FILTERS,
   ],
   userBehavior: [
-    { key: 'timeNode', label: '时间节点' },
-    { key: 'behaviorActions', label: '行为动作' },
-    { key: 'eventCondition', label: '事件条件' },
-    { key: 'dataFeedback', label: '数据反馈' },
-    { key: 'interactionBehavior', label: '互动行为' },
+    ...USER_BEHAVIOR_BASE_FILTERS,
+    ...USER_BEHAVIOR_SUMMARY_FILTERS,
   ],
 };
 
-/** 行为动作联动附属字段（不进弹窗清单，随行为动作出现） */
-export const USER_BEHAVIOR_LINKED_KEYS = [
-  'browsePages',
-  'browseDuration',
-  'cartProducts',
-  'shareActivities',
-  'loginChannels',
-  'visitChannels',
-  'joinSpecials',
-  'searchQuery',
-  'detailProducts',
+/** 商品类别联动附属字段（不进弹窗清单；各类别各自独立时间区间） */
+export const ORDER_PRODUCT_CATEGORY_LINKED_KEYS = [
+  'scenicPlayDateRange',
+  'routePlayDateRange',
+  'campingPlayDateRange',
+  'checkInDateRange',
 ] as const;
 
 export function getGroupKeys(g: Record<string, unknown> | undefined): string[] {

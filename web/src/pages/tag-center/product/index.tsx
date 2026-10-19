@@ -1,15 +1,9 @@
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import {
-  PageContainer,
-  ProCard,
-  ProTable,
-  StatisticCard,
-} from '@ant-design/pro-components';
-import { history, request } from '@umijs/max';
-import { Button } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
-import CenterTags from '@/components/CenterTags';
-import TitleWithTip from '@/components/TitleWithTip';
+import { PageContainer, ProTable } from '@ant-design/pro-components';
+import { history, request, useModel } from '@umijs/max';
+import { Button, Cascader } from 'antd';
+import React, { useMemo, useRef, useState } from 'react';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import {
   TagChips,
   TagLibraryDrawer,
@@ -22,41 +16,57 @@ import {
   type TagItem,
 } from '@/components/Tagging';
 import { MARKETING_CENTERS } from '@/utils/centers';
+import { DEMO_PRODUCT_IDS } from '@/utils/demoIds';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import {
+  ensureSeedTagLog,
+  getStoredEntityTags,
+  saveEntityTags,
+} from '@/utils/entityTagStore';
+import { centerAllowed } from '@/utils/resourceAccess';
+import { useAllowedCenters } from '@/utils/useAllowedCenters';
 
 type ProductItem = {
   id: string;
   name: string;
-  sku: string;
-  platform: string;
-  store: string;
+  center: string;
   status: string;
   category: string;
-  price: string;
-  syncedAt: string;
+  supplier: string;
+  classify?: string;
+  stockInAt?: string;
   tagValues: string;
   centers?: string[];
+  specs?: { id: string; name: string; code?: string; status?: string; stockInAt?: string }[];
 };
 
-const PRODUCT_SEED_COUNT = 20;
+const PRODUCT_CATEGORIES = ['酒店类', '景区类', '电商类', '线路类', '露营类'];
+const PRODUCT_SUPPLIERS = [
+  '安诚财产保险股份有限公司',
+  '重庆市巴渝民宿集团有限公司武隆分公司',
+  '北大荒集团黑龙江洪河农场有限公司',
+  '国企优品重庆东站店',
+  '京东',
+  '天猫',
+  '高德',
+];
 
-const seedTagValues = (id: string): string => {
-  const n = Number(String(id).replace(/\D/g, '') || 0);
-  const i = Math.max(n - 1, 0);
-  return i % 3 === 0 ? '热销爆款,亲子家庭' : '--';
+const seedTagValuesByIndex = (i: number): string =>
+  i % 3 === 0 ? '热销爆款,亲子家庭' : '--';
+
+const indexOfProductId = (id: string) => {
+  const idx = DEMO_PRODUCT_IDS.indexOf(id);
+  return idx >= 0 ? idx : 0;
 };
 
 const ProductTaggingPage: React.FC = () => {
+  const { initialState } = useModel('@@initialState');
+  const username = String(initialState?.currentUser?.username || 'demo');
   const { getCatalog } = useTagCatalog();
   const catalog = getCatalog('product');
+  const { centers: allowedCenters } = useAllowedCenters();
   const actionRef = useRef<ActionType | null>(null);
   const [pageInfo, setPageInfo] = useState({ current: 1, pageSize: 10 });
-  const [summary, setSummary] = useState({
-    productCount: 0,
-    skuCount: 0,
-    productTotal: 0,
-    skuTotal: 0,
-  });
   const [selectedRows, setSelectedRows] = useState<ProductItem[]>([]);
   const [tagOverrides, setTagOverrides] = useState<Record<string, TagItem[]>>({});
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -64,12 +74,18 @@ const ProductTaggingPage: React.FC = () => {
   const [pickerRows, setPickerRows] = useState<ProductItem[]>([]);
   const [pickerValue, setPickerValue] = useState<TagItem[]>([]);
   const [pickerMode, setPickerMode] = useState<'replace' | 'append'>('replace');
+  const [nameOptions, setNameOptions] = useState<{ label: string; value: string }[]>([]);
+  const [idOptions, setIdOptions] = useState<{ label: string; value: string }[]>([]);
 
-  useEffect(() => {
-    request('/api/customer-asset/products/summary').then((res) => {
-      if (res?.data) setSummary(res.data);
-    });
-  }, []);
+  const tagCascader = useMemo(
+    () =>
+      catalog.map((g) => ({
+        label: g.group,
+        value: g.group,
+        children: g.tags.map((t) => ({ label: t, value: t })),
+      })),
+    [catalog],
+  );
 
   const resolveFlat = (raw: string): TagItem[] =>
     parseFlatTags(raw, '销售策略').map((t) => {
@@ -77,21 +93,26 @@ const ProductTaggingPage: React.FC = () => {
       return { group: found?.group || t.group, tag: t.tag };
     });
 
-  const seedTags = (id: string): TagItem[] => resolveFlat(seedTagValues(id));
+  const seedTagsByIndex = (i: number): TagItem[] => resolveFlat(seedTagValuesByIndex(i));
 
   const getTags = (row: ProductItem): TagItem[] => {
+    const stored = getStoredEntityTags('product', row.id);
+    if (stored) return stored;
     if (tagOverrides[row.id]) return tagOverrides[row.id];
-    return resolveFlat(row.tagValues);
+    const seed =
+      row.tagValues && row.tagValues !== '--'
+        ? resolveFlat(row.tagValues)
+        : seedTagsByIndex(indexOfProductId(row.id));
+    return ensureSeedTagLog('product', row.id, seed, 'demo', '2026-07-12 10:00:00');
   };
 
   const countUsage = (item: TagItem) => {
     const key = tagKey(item);
     let n = 0;
-    for (let i = 1; i <= PRODUCT_SEED_COUNT; i += 1) {
-      const id = `p${i}`;
-      const tags = tagOverrides[id] || seedTags(id);
+    DEMO_PRODUCT_IDS.forEach((id, i) => {
+      const tags = tagOverrides[id] || seedTagsByIndex(i);
       if (tags.some((t) => tagKey(t) === key)) n += 1;
-    }
+    });
     return n;
   };
 
@@ -104,20 +125,90 @@ const ProductTaggingPage: React.FC = () => {
   };
 
   const columns: ProColumns<ProductItem>[] = [
+    // —— 筛选（名称、类别、供应商、标签、ID、入库日期、商品状态、平台）——
     {
-      title: '平台',
-      dataIndex: 'platformSearch',
+      title: '商品名称',
+      dataIndex: 'nameSearch',
       hideInTable: true,
       valueType: 'select',
-      initialValue: '不限',
-      valueEnum: {
-        不限: { text: '不限' },
-        惠游重庆: { text: '惠游重庆' },
-        国企优品: { text: '国企优品' },
-        文旅惠: { text: '文旅惠' },
+      fieldProps: {
+        mode: 'multiple',
+        showSearch: true,
+        optionFilterProp: 'label',
+        options: nameOptions,
+        maxTagCount: 'responsive',
+        placeholder: '请选择',
       },
+      order: 9,
     },
-    { title: '商品标题', dataIndex: 'productTitle', hideInTable: true },
+    {
+      title: '商品类别',
+      dataIndex: 'categorySearch',
+      hideInTable: true,
+      valueType: 'select',
+      fieldProps: {
+        mode: 'multiple',
+        options: PRODUCT_CATEGORIES.map((v) => ({ label: v, value: v })),
+        maxTagCount: 'responsive',
+        placeholder: '请选择',
+      },
+      order: 8,
+    },
+    {
+      title: '供应商',
+      dataIndex: 'supplierSearch',
+      hideInTable: true,
+      valueType: 'select',
+      fieldProps: {
+        mode: 'multiple',
+        showSearch: true,
+        optionFilterProp: 'label',
+        options: PRODUCT_SUPPLIERS.map((v) => ({ label: v, value: v })),
+        maxTagCount: 'responsive',
+        placeholder: '请选择',
+      },
+      order: 7,
+    },
+    {
+      title: '商品标签',
+      dataIndex: 'tagPaths',
+      hideInTable: true,
+      renderFormItem: () => (
+        <Cascader
+          options={tagCascader}
+          multiple
+          showSearch
+          allowClear
+          expandTrigger="hover"
+          maxTagCount="responsive"
+          showCheckedStrategy={Cascader.SHOW_CHILD}
+          placeholder="分类 / 标签"
+        />
+      ),
+      order: 6,
+    },
+    {
+      title: '商品ID',
+      dataIndex: 'idSearch',
+      hideInTable: true,
+      valueType: 'select',
+      fieldProps: {
+        mode: 'multiple',
+        showSearch: true,
+        optionFilterProp: 'label',
+        options: idOptions,
+        maxTagCount: 'responsive',
+        placeholder: '请选择',
+      },
+      order: 5,
+    },
+    {
+      title: '入库日期',
+      dataIndex: 'stockInRange',
+      hideInTable: true,
+      valueType: 'dateTimeRange',
+      order: 4,
+    },
     {
       title: '商品状态',
       dataIndex: 'statusSearch',
@@ -127,64 +218,49 @@ const ProductTaggingPage: React.FC = () => {
         上架: { text: '上架' },
         下架: { text: '下架' },
       },
+      order: 2,
     },
     {
       title: '平台',
       dataIndex: 'centerSearch',
       hideInTable: true,
       valueType: 'select',
-      valueEnum: Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
+      valueEnum: Object.fromEntries(
+        (allowedCenters.length ? allowedCenters : MARKETING_CENTERS).map((c) => [c, { text: c }]),
+      ),
+      order: 1,
     },
+    // —— 列表列（列宽尽量均分）——
+    { title: '商品ID', dataIndex: 'id', search: false, ellipsis: true, width: 140 },
+    { title: '商品名称', dataIndex: 'name', search: false, ellipsis: true, width: 140 },
     {
-      title: '商品标签',
-      dataIndex: 'tagFilter',
-      hideInTable: true,
-      valueType: 'select',
-      fieldProps: {
-        mode: 'multiple',
-        options: catalog.flatMap((g) =>
-          g.tags.map((t) => ({ label: `${g.group}/${t}`, value: t })),
-        ),
-        placeholder: '按已打标签筛选',
-      },
-    },
-    {
-      title: '序号',
-      dataIndex: 'index',
+      title: '平台',
+      dataIndex: 'center',
       search: false,
-      width: 64,
-      render: (_, __, index) => (pageInfo.current - 1) * pageInfo.pageSize + index + 1,
+      ellipsis: true,
+      width: 120,
+      render: (_, row) =>
+        row.center ||
+        row.centers?.[0] ||
+        MARKETING_CENTERS[indexOfProductId(row.id) % MARKETING_CENTERS.length],
     },
-    { title: '商品名称', dataIndex: 'name', search: false },
-    { title: 'SKU', dataIndex: 'sku', search: false },
-    { title: '平台', dataIndex: 'platform', search: false },
     {
-      title: '状态',
+      title: '商品状态',
       dataIndex: 'status',
       search: false,
+      width: 100,
       valueEnum: {
         上架: { text: '上架', status: 'Success' },
         下架: { text: '下架', status: 'Default' },
       },
     },
-    { title: '类目', dataIndex: 'category', search: false },
-    { title: '价格', dataIndex: 'price', search: false },
-    {
-      title: '平台',
-      dataIndex: 'centers',
-      search: false,
-      width: 180,
-      render: (_, row) => {
-        const n = Number(String(row.id).replace(/\D/g, '') || 0);
-        const fallback = [MARKETING_CENTERS[Math.max(n - 1, 0) % MARKETING_CENTERS.length]];
-        return <CenterTags centers={row.centers?.length ? row.centers : fallback} />;
-      },
-    },
+    { title: '类别', dataIndex: 'category', search: false, width: 100 },
+    { title: '供应商', dataIndex: 'supplier', search: false, ellipsis: true, width: 140 },
     {
       title: '标签',
       dataIndex: 'tagValues',
       search: false,
-      width: 240,
+      width: 140,
       render: (_, row) => (
         <TagChips
           tags={getTags(row)}
@@ -194,12 +270,11 @@ const ProductTaggingPage: React.FC = () => {
         />
       ),
     },
-    { title: '同步时间', dataIndex: 'syncedAt', search: false },
     {
       title: '操作',
       valueType: 'option',
       search: false,
-      width: 120,
+      width: 100,
       render: (_, row) => [
         <a key="tag" onClick={() => openTagPicker([row], 'replace')}>
           打标
@@ -213,23 +288,19 @@ const ProductTaggingPage: React.FC = () => {
 
   return (
     <PageContainer title={false}>
-      <ProCard ghost gutter={16} style={{ marginBottom: 16 }}>
-        <StatisticCard statistic={{ title: '上架商品数', value: summary.productCount }} />
-        <StatisticCard statistic={{ title: '上架 SKU 数', value: summary.skuCount }} />
-        <StatisticCard statistic={{ title: '商品总数', value: summary.productTotal }} />
-        <StatisticCard statistic={{ title: 'SKU 总数', value: summary.skuTotal }} />
-      </ProCard>
       <ProTable<ProductItem>
         headerTitle={
-          <TitleWithTip
+          <PageLogicTitle
             title="商品数据 · 打标"
-            tip="商品标签可在本页直接手动打标，用于人群工坊圈选「买过某类商品」的人。"
+            tip="商品标签可在本页直接手动打标。"
+            moduleId="tag-product"
           />
         }
         actionRef={actionRef}
         rowKey="id"
         columns={columns}
         search={listSearchProps}
+        scroll={{ x: 980 }}
         pagination={{
           ...listPagination,
           current: pageInfo.current,
@@ -254,26 +325,63 @@ const ProductTaggingPage: React.FC = () => {
         request={async (params) => {
           const res = await request<{ data: ProductItem[]; total: number; success: boolean }>(
             '/api/customer-asset/products',
-            { params },
+            { params: { current: 1, pageSize: 200 } },
           );
-          const tagFilter = (params.tagFilter as string[]) || [];
           let data = res.data || [];
-          if (tagFilter.length) {
-            data = data.filter((row) => {
-              const tags = getTags(row).map((t) => t.tag);
-              return tagFilter.every((t) => tags.includes(t));
-            });
+          // 仅展示当前用户有平台权限的商品；同平台下他人打的标签也可见
+          data = data.filter((x) => {
+            const c =
+              x.center ||
+              x.centers?.[0] ||
+              MARKETING_CENTERS[indexOfProductId(x.id) % MARKETING_CENTERS.length];
+            return centerAllowed(c, allowedCenters);
+          });
+          if (!nameOptions.length && data.length) {
+            setNameOptions(
+              Array.from(new Set(data.map((x) => x.name))).map((v) => ({ label: v, value: v })),
+            );
+            setIdOptions(data.map((x) => ({ label: x.id, value: x.id })));
           }
+
+          const names = (params.nameSearch as string[]) || [];
+          if (names.length) data = data.filter((x) => names.includes(x.name));
+          const cats = (params.categorySearch as string[]) || [];
+          if (cats.length) data = data.filter((x) => cats.includes(x.category));
+          const suppliers = (params.supplierSearch as string[]) || [];
+          if (suppliers.length) data = data.filter((x) => suppliers.includes(x.supplier));
+          const ids = (params.idSearch as string[]) || [];
+          if (ids.length) data = data.filter((x) => ids.includes(x.id));
+          if (params.statusSearch) data = data.filter((x) => x.status === params.statusSearch);
           if (params.centerSearch) {
             data = data.filter((x) => {
-              const n = Number(String(x.id).replace(/\D/g, '') || 0);
-              const centers = x.centers?.length
-                ? x.centers
-                : [MARKETING_CENTERS[Math.max(n - 1, 0) % MARKETING_CENTERS.length]];
-              return centers.includes(String(params.centerSearch));
+              const c = x.center || x.centers?.[0];
+              return c === params.centerSearch;
             });
           }
-          return { ...res, data, total: data.length };
+          const tagPaths = (params.tagPaths as string[][]) || [];
+          if (tagPaths.length) {
+            const want = tagPaths.map((p) => p[p.length - 1]);
+            data = data.filter((row) => {
+              const tags = getTags(row).map((t) => t.tag);
+              return want.every((t) => tags.includes(t));
+            });
+          }
+          const stockRange = params.stockInRange as string[] | undefined;
+          if (stockRange?.[0] && stockRange?.[1]) {
+            data = data.filter((x) => {
+              const day = (x.stockInAt || '').slice(0, 19);
+              return day && day >= stockRange[0] && day <= stockRange[1];
+            });
+          }
+
+          const current = Number(params.current) || 1;
+          const pageSize = Number(params.pageSize) || 10;
+          const start = (current - 1) * pageSize;
+          return {
+            data: data.slice(start, start + pageSize),
+            total: data.length,
+            success: true,
+          };
         }}
       />
       <TagLibraryDrawer
@@ -284,10 +392,9 @@ const ProductTaggingPage: React.FC = () => {
         onRenameApply={(from, to) => {
           setTagOverrides((prev) => {
             const base: Record<string, TagItem[]> = { ...prev };
-            for (let i = 1; i <= PRODUCT_SEED_COUNT; i += 1) {
-              const id = `p${i}`;
-              if (!base[id]) base[id] = seedTags(id);
-            }
+            DEMO_PRODUCT_IDS.forEach((id, i) => {
+              if (!base[id]) base[id] = seedTagsByIndex(i);
+            });
             return remapTagInOverrides(base, from, to);
           });
           actionRef.current?.reload();
@@ -295,10 +402,9 @@ const ProductTaggingPage: React.FC = () => {
         onDeleteApply={(item) => {
           setTagOverrides((prev) => {
             const base: Record<string, TagItem[]> = { ...prev };
-            for (let i = 1; i <= PRODUCT_SEED_COUNT; i += 1) {
-              const id = `p${i}`;
-              if (!base[id]) base[id] = seedTags(id);
-            }
+            DEMO_PRODUCT_IDS.forEach((id, i) => {
+              if (!base[id]) base[id] = seedTagsByIndex(i);
+            });
             return removeTagFromOverrides(base, item);
           });
           actionRef.current?.reload();
@@ -320,17 +426,21 @@ const ProductTaggingPage: React.FC = () => {
           setTagOverrides((prev) => {
             const copy = { ...prev };
             pickerRows.forEach((row) => {
-              if (pickerMode === 'append') {
-                const map = new Map<string, TagItem>();
-                getTags(row).forEach((t) => map.set(tagKey(t), t));
-                next.forEach((t) => map.set(tagKey(t), t));
-                copy[row.id] = Array.from(map.values());
-              } else {
-                copy[row.id] = next;
-              }
+              const before = getTags(row);
+              const merged =
+                pickerMode === 'append'
+                  ? (() => {
+                      const map = new Map<string, TagItem>();
+                      before.forEach((t) => map.set(tagKey(t), t));
+                      next.forEach((t) => map.set(tagKey(t), t));
+                      return Array.from(map.values());
+                    })()
+                  : next;
+              copy[row.id] = saveEntityTags('product', row.id, before, merged, username);
             });
             return copy;
           });
+          actionRef.current?.reload();
         }}
       />
     </PageContainer>

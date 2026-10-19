@@ -15,8 +15,10 @@
 !/.github/**
 !/web/
 !/web/**
-
-# --- web 工程内仍忽略依赖与构建产物 ---
+!/交付包/
+!/交付包/**
+# 交付 zip 体积大、可重建，不进 Git
+/交付包/*.zip# --- web 工程内仍忽略依赖与构建产物 ---
 web/node_modules/
 web/dist/
 web/coverage/

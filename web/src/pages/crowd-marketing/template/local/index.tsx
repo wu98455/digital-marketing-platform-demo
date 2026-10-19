@@ -8,12 +8,17 @@ import {
   ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
-import { history, request } from '@umijs/max';
+import { history, request, useModel } from '@umijs/max';
 import { Button, Checkbox, Dropdown, Modal, message } from 'antd';
 import React, { useRef, useState } from 'react';
-import CenterTags from '@/components/CenterTags';
-import { MARKETING_CENTERS } from '@/utils/centers';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import {
+  centersIntersect,
+  isResourceOwner,
+  sortByUpdatedDesc,
+} from '@/utils/resourceAccess';
+import { useAllowedCenters } from '@/utils/useAllowedCenters';
 
 type TemplateItem = {
   id: string;
@@ -22,6 +27,7 @@ type TemplateItem = {
   category: string;
   creator: string;
   createdAt: string;
+  updatedAt?: string;
   periodic?: boolean;
   centers?: string[];
 };
@@ -29,6 +35,9 @@ type TemplateItem = {
 const CATALOGS = ['文旅营销', '业务目录', '未分类'];
 
 const LocalTemplatePage: React.FC = () => {
+  const { initialState } = useModel('@@initialState');
+  const username = initialState?.currentUser?.username as string | undefined;
+  const { centers: allowedCenters } = useAllowedCenters();
   const actionRef = useRef<ActionType | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'create' | 'edit'>('create');
@@ -70,13 +79,6 @@ const LocalTemplatePage: React.FC = () => {
       valueEnum: { 全部: { text: '全部' }, 是: { text: '是' }, 否: { text: '否' } },
     },
     {
-      title: '平台',
-      dataIndex: 'centerSearch',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
-    },
-    {
       title: '模板名称',
       dataIndex: 'name',
       search: false,
@@ -90,17 +92,6 @@ const LocalTemplatePage: React.FC = () => {
     },
     { title: '分类', dataIndex: 'catalog', search: false, width: 100 },
     {
-      title: '平台',
-      dataIndex: 'centers',
-      search: false,
-      width: 180,
-      render: (_, row) => {
-        const n = Number(String(row.id).replace(/\D/g, '') || 0);
-        const fallback = [MARKETING_CENTERS[n % MARKETING_CENTERS.length]];
-        return <CenterTags centers={row.centers?.length ? row.centers : fallback} />;
-      },
-    },
-    {
       title: '周期活动',
       dataIndex: 'periodic',
       search: false,
@@ -108,6 +99,13 @@ const LocalTemplatePage: React.FC = () => {
       render: (_, row) => (row.periodic ? '是' : '否'),
     },
     { title: '创建人', dataIndex: 'creator', search: false, width: 100 },
+    {
+      title: '更新时间',
+      dataIndex: 'updatedAt',
+      search: false,
+      width: 170,
+      render: (_, row) => row.updatedAt || row.createdAt || '—',
+    },
     { title: '创建时间', dataIndex: 'createdAt', search: false, width: 170 },
     {
       title: '操作',
@@ -115,68 +113,77 @@ const LocalTemplatePage: React.FC = () => {
       width: 160,
       search: false,
       fixed: 'right',
-      render: (_, row) => (
-        <div className="table-op-row">
-          <a key="edit" onClick={() => openEdit(row)}>
-            编辑
-          </a>
-          <a
-            key="copy"
-            onClick={async () => {
-              await request('/api/crowd-marketing/templates/local', {
-                method: 'POST',
-                data: {
-                  name: `${row.name}-副本`,
-                  catalog: row.catalog,
-                  category: row.category,
-                  periodic: row.periodic,
-                },
-              });
-              message.success('已复制（演示）');
-              actionRef.current?.reload();
-            }}
-          >
-            复制
-          </a>
-          <Dropdown
-            menu={{
-              items: [
-                {
-                  key: 'export',
-                  label: '导出',
-                  onClick: () => message.success('已导出（演示）'),
-                },
-                {
-                  key: 'delete',
-                  label: '删除',
-                  danger: true,
-                  onClick: () => {
-                    Modal.confirm({
-                      title: '确认删除模板？',
-                      onOk: async () => {
-                        await request(`/api/crowd-marketing/templates/local/${row.id}`, {
-                          method: 'DELETE',
-                        });
-                        message.success('已删除（演示）');
-                        actionRef.current?.reload();
-                      },
-                    });
+      render: (_, row) => {
+        const mine = isResourceOwner(row.creator, username);
+        return (
+          <div className="table-op-row">
+            {mine ? (
+              <a key="edit" onClick={() => openEdit(row)}>
+                编辑
+              </a>
+            ) : null}
+            <a
+              key="copy"
+              onClick={async () => {
+                await request('/api/crowd-marketing/templates/local', {
+                  method: 'POST',
+                  data: {
+                    name: `${row.name}-副本`,
+                    catalog: row.catalog,
+                    category: row.category,
+                    periodic: row.periodic,
                   },
-                },
-              ],
-            }}
-          >
-            <a>更多</a>
-          </Dropdown>
-        </div>
-      ),
+                });
+                message.success('已复制（演示）');
+                actionRef.current?.reload();
+              }}
+            >
+              复制
+            </a>
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'export',
+                    label: '导出',
+                    onClick: () => message.success('已导出（演示）'),
+                  },
+                  ...(mine
+                    ? [
+                        {
+                          key: 'delete',
+                          label: '删除',
+                          danger: true,
+                          onClick: () => {
+                            Modal.confirm({
+                              title: '确认删除模板？',
+                              onOk: async () => {
+                                await request(`/api/crowd-marketing/templates/local/${row.id}`, {
+                                  method: 'DELETE',
+                                });
+                                message.success('已删除（演示）');
+                                actionRef.current?.reload();
+                              },
+                            });
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              }}
+            >
+              <a>更多</a>
+            </Dropdown>
+          </div>
+        );
+      },
     },
   ];
 
   return (
     <PageContainer title={false}>
       <ProTable<TemplateItem>
-        headerTitle="营销活动模板"
+        headerTitle={<PageLogicTitle title="营销活动模板" moduleId="marketing-template" />}
         actionRef={actionRef}
         rowKey="id"
         columns={columns}
@@ -214,8 +221,12 @@ const LocalTemplatePage: React.FC = () => {
             只看我创建的
           </Checkbox>,
         ]}
-        request={async (params) =>
-          request('/api/crowd-marketing/templates/local', {
+        request={async (params) => {
+          const res = await request<{
+            data: TemplateItem[];
+            total: number;
+            success: boolean;
+          }>('/api/crowd-marketing/templates/local', {
             params: {
               ...params,
               keyword: params.keyword,
@@ -224,11 +235,24 @@ const LocalTemplatePage: React.FC = () => {
                 params.periodicSearch && params.periodicSearch !== '全部'
                   ? params.periodicSearch
                   : undefined,
-              center: params.centerSearch,
               onlyMine: onlyMine ? 'true' : undefined,
+              pageSize: 200,
+              current: 1,
             },
-          })
-        }
+          });
+          let list = (res.data || []).filter((x) =>
+            centersIntersect(x.centers, allowedCenters),
+          );
+          list = sortByUpdatedDesc(list);
+          const current = Number(params.current) || 1;
+          const pageSize = Number(params.pageSize) || 10;
+          const start = (current - 1) * pageSize;
+          return {
+            ...res,
+            data: list.slice(start, start + pageSize),
+            total: list.length,
+          };
+        }}
       />
 
       <ModalForm

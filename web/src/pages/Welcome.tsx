@@ -1,24 +1,29 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { history, request } from '@umijs/max';
 import {
+  Button,
   Card,
   Col,
+  DatePicker,
   Row,
   Select,
   Space,
   Table,
+  Tag,
   Tooltip,
   Typography,
   message,
 } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dayjs } from 'dayjs';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  AssetOverviewRow,
+  AssetTrendPoint,
   ChannelUsage,
   MarketingOverviewMetrics,
   TopActivityRow,
 } from '@/utils/analyticsOverview';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination } from '@/utils/listSearch';
 import { useAllowedCenters } from '@/utils/useAllowedCenters';
 import './Welcome.less';
@@ -34,14 +39,30 @@ type Overview = {
   };
   channelUsage: ChannelUsage;
   topActivities: TopActivityRow[];
-  assetOverview: AssetOverviewRow[];
+  assetTrend: AssetTrendPoint[];
 };
 
-const RANGE_OPTIONS = [
-  { label: '近3天', value: '3d' },
-  { label: '近7天', value: '7d' },
-  { label: '近30天', value: '30d' },
+type RangeValue = {
+  preset: string;
+  custom?: [Dayjs, Dayjs] | null;
+};
+
+const MARKETING_PRESETS = [
+  { label: '本月', value: 'month' },
+  { label: '半年内', value: 'halfYear' },
 ];
+
+const ACTIVITY_PRESETS = [
+  { label: '本周', value: 'week' },
+  { label: '本月', value: 'month' },
+];
+
+const ASSET_PRESETS = [
+  { label: '本月', value: 'month' },
+  { label: '半年内', value: 'halfYear' },
+];
+
+const ALL_CENTER = '全部';
 
 const tip = (text: string) => (
   <Tooltip title={text}>
@@ -49,33 +70,240 @@ const tip = (text: string) => (
   </Tooltip>
 );
 
-const money = (n?: number) =>
-  (n ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const encodeRange = (r: RangeValue) => {
+  if (r.preset === 'custom' && r.custom?.[0] && r.custom?.[1]) {
+    return `custom:${r.custom[0].format('YYYY-MM-DD')}_${r.custom[1].format('YYYY-MM-DD')}`;
+  }
+  return r.preset;
+};
+
+const SectionRangeFilter: React.FC<{
+  presets: { label: string; value: string }[];
+  value: RangeValue;
+  onChange: (next: RangeValue) => void;
+}> = ({ presets, value, onChange }) => (
+  <Space size={8} wrap>
+    {presets.map((p) => (
+      <Button
+        key={p.value}
+        size="small"
+        type={value.preset === p.value ? 'primary' : 'default'}
+        onClick={() => onChange({ preset: p.value, custom: null })}
+      >
+        {p.label}
+      </Button>
+    ))}
+    <DatePicker.RangePicker
+      size="small"
+      value={value.custom || undefined}
+      onChange={(dates) => {
+        if (dates?.[0] && dates?.[1]) {
+          onChange({ preset: 'custom', custom: [dates[0], dates[1]] });
+        } else {
+          onChange({ preset: presets[0]?.value || 'month', custom: null });
+        }
+      }}
+    />
+  </Space>
+);
+
+/** 自适应交互双折线图：悬停竖线 + 数值提示 */
+const DualLineChart: React.FC<{ data: AssetTrendPoint[] }> = ({ data }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(800);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const height = 300;
+  const pad = { top: 28, right: 20, bottom: 40, left: 52 };
+  const innerW = Math.max(40, width - pad.left - pad.right);
+  const innerH = height - pad.top - pad.bottom;
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const apply = () => setWidth(Math.max(320, el.clientWidth));
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const { maxY, pathNew, pathVisit, ticks, xAt, yAt } = useMemo(() => {
+    const xOf = (i: number) =>
+      pad.left + (data.length <= 1 ? innerW / 2 : (i / (data.length - 1)) * innerW);
+    const yOf = (v: number, max: number) => pad.top + innerH - (v / max) * innerH;
+    if (!data.length) {
+      return {
+        maxY: 1,
+        pathNew: '',
+        pathVisit: '',
+        ticks: [] as number[],
+        xAt: xOf,
+        yAt: (v: number) => yOf(v, 1),
+      };
+    }
+    const maxVal = Math.max(
+      1,
+      ...data.map((d) => d.newMembers),
+      ...data.map((d) => d.visitUsers),
+    );
+    const niceMax = Math.ceil(maxVal / 50) * 50 || 50;
+    const toPath = (key: 'newMembers' | 'visitUsers') =>
+      data
+        .map((d, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i).toFixed(1)} ${yOf(d[key], niceMax).toFixed(1)}`)
+        .join(' ');
+    const tickCount = 5;
+    const ticksArr = Array.from({ length: tickCount + 1 }, (_, i) =>
+      Math.round((niceMax * i) / tickCount),
+    );
+    return {
+      maxY: niceMax,
+      pathNew: toPath('newMembers'),
+      pathVisit: toPath('visitUsers'),
+      ticks: ticksArr,
+      xAt: xOf,
+      yAt: (v: number) => yOf(v, niceMax),
+    };
+  }, [data, innerH, innerW, pad.left, pad.top]);
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!data.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleX = width / rect.width;
+    const x = (e.clientX - rect.left) * scaleX;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < data.length; i += 1) {
+      const dist = Math.abs(xAt(i) - x);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    setHoverIdx(best);
+  };
+
+  if (!data.length) {
+    return <Typography.Text type="secondary">暂无趋势数据</Typography.Text>;
+  }
+
+  /** X 轴刻度约 10～12 个 */
+  const labelCount = Math.min(12, Math.max(8, data.length));
+  const labelStep = Math.max(1, Math.floor((data.length - 1) / (labelCount - 1)));
+  const hover = hoverIdx !== null ? data[hoverIdx] : null;
+  const hoverX = hoverIdx !== null ? xAt(hoverIdx) : 0;
+  const tipLeft = Math.min(Math.max(hoverX + 8, pad.left), width - 168);
+
+  return (
+    <div className="asset-trend-chart" ref={wrapRef}>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        className="asset-trend-svg"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {ticks.map((t) => {
+          const y = yAt(t);
+          return (
+            <g key={t}>
+              <line
+                x1={pad.left}
+                x2={pad.left + innerW}
+                y1={y}
+                y2={y}
+                stroke="#f0f0f0"
+                strokeWidth={1}
+              />
+              <text x={pad.left - 8} y={y + 4} textAnchor="end" fontSize={11} fill="rgba(0,0,0,0.45)">
+                {t.toLocaleString()}
+              </text>
+            </g>
+          );
+        })}
+        <path d={pathVisit} fill="none" stroke="#1677ff" strokeWidth={2} />
+        <path d={pathNew} fill="none" stroke="#fa8c16" strokeWidth={2} />
+        {data.map((d, i) =>
+          i % labelStep === 0 || i === data.length - 1 ? (
+            <text
+              key={d.date}
+              x={xAt(i)}
+              y={height - 12}
+              textAnchor="middle"
+              fontSize={11}
+              fill="rgba(0,0,0,0.45)"
+            >
+              {d.date.slice(5)}
+            </text>
+          ) : null,
+        )}
+        <rect x={pad.left} y={pad.top} width={innerW} height={innerH} fill="transparent" />
+        {hoverIdx !== null && hover ? (
+          <g pointerEvents="none">
+            <line
+              x1={hoverX}
+              x2={hoverX}
+              y1={pad.top}
+              y2={pad.top + innerH}
+              stroke="rgba(0,0,0,0.35)"
+              strokeWidth={1}
+              strokeDasharray="4 3"
+            />
+            <circle cx={hoverX} cy={yAt(hover.visitUsers)} r={4} fill="#1677ff" />
+            <circle cx={hoverX} cy={yAt(hover.newMembers)} r={4} fill="#fa8c16" />
+          </g>
+        ) : null}
+      </svg>
+      {hover ? (
+        <div className="asset-trend-tooltip" style={{ left: tipLeft, top: 8 }}>
+          <div className="asset-trend-tooltip-date">{hover.date}</div>
+          <div>
+            <span className="dot is-new" />
+            新增会员数 {hover.newMembers.toLocaleString()}
+          </div>
+          <div>
+            <span className="dot is-visit" />
+            访问人数 {hover.visitUsers.toLocaleString()}
+          </div>
+        </div>
+      ) : null}
+      <div className="asset-trend-legend">
+        <span className="legend-item">
+          <i className="legend-line is-new" />
+          新增会员数
+        </span>
+        <span className="legend-item">
+          <i className="legend-line is-visit" />
+          访问人数
+        </span>
+      </div>
+    </div>
+  );
+};
 
 const AnalyticsPage: React.FC = () => {
   const { options: centerOptions, centers: allowed } = useAllowedCenters();
-  const [centerFilter, setCenterFilter] = useState<string[]>([]);
-  const [salesRange, setSalesRange] = useState('3d');
-  const [topRange, setTopRange] = useState('3d');
+  const [centerFilter, setCenterFilter] = useState<string>(ALL_CENTER);
+  const [salesRange, setSalesRange] = useState<RangeValue>({ preset: 'month', custom: null });
+  const [topRange, setTopRange] = useState<RangeValue>({ preset: 'week', custom: null });
+  const [assetRange, setAssetRange] = useState<RangeValue>({ preset: 'month', custom: null });
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(false);
-  const [marketingLoading, setMarketingLoading] = useState(false);
   const [actPage, setActPage] = useState({ current: 1, pageSize: listPagination.defaultPageSize });
-  const salesRangeRef = useRef(salesRange);
 
-  useEffect(() => {
-    salesRangeRef.current = salesRange;
-  }, [salesRange]);
+  /** 页面其余模块始终用角色全部平台；会员总览单独传 memberCenters */
+  const pageCentersParam = useMemo(() => allowed.join(','), [allowed]);
+  const memberCentersParam = useMemo(() => {
+    if (!allowed.length) return '';
+    if (!centerFilter || centerFilter === ALL_CENTER) return allowed.join(',');
+    return centerFilter;
+  }, [allowed, centerFilter]);
 
-  useEffect(() => {
-    if (!centerFilter.length && allowed.length) {
-      setCenterFilter([...allowed]);
-    }
-  }, [allowed, centerFilter.length]);
+  const salesRangeKey = encodeRange(salesRange);
+  const topRangeKey = encodeRange(topRange);
+  const assetRangeKey = encodeRange(assetRange);
 
-  const centersParam = (centerFilter.length ? centerFilter : allowed).join(',');
-
-  /** 平台 / 营销活动时间：整页刷新 */
   const loadPage = useCallback(async () => {
     if (!allowed.length) {
       setData(null);
@@ -85,9 +313,11 @@ const AnalyticsPage: React.FC = () => {
     try {
       const res = await request<{ data: Overview }>('/api/analytics/overview', {
         params: {
-          centers: centersParam,
-          salesRange: salesRangeRef.current,
-          topRange,
+          centers: pageCentersParam,
+          memberCenters: memberCentersParam,
+          salesRange: salesRangeKey,
+          topRange: topRangeKey,
+          assetRange: assetRangeKey,
         },
       });
       setData(res.data);
@@ -97,63 +327,15 @@ const AnalyticsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [allowed, centersParam, topRange]);
+  }, [allowed, pageCentersParam, memberCentersParam, salesRangeKey, topRangeKey, assetRangeKey]);
 
   useEffect(() => {
     loadPage();
   }, [loadPage]);
 
-  /** 营销总览近 N 天：只更新本板块 */
-  useEffect(() => {
-    if (!allowed.length || !data) return;
-    let cancelled = false;
-    (async () => {
-      setMarketingLoading(true);
-      try {
-        const res = await request<{ data: Overview }>('/api/analytics/overview', {
-          params: {
-            centers: centersParam,
-            salesRange,
-            topRange,
-          },
-        });
-        if (cancelled) return;
-        setData((prev) =>
-          prev
-            ? {
-                ...prev,
-                marketingOverview: res.data.marketingOverview,
-                updatedAt: res.data.updatedAt,
-              }
-            : res.data,
-        );
-      } catch {
-        if (!cancelled) message.error('更新营销总览失败');
-      } finally {
-        if (!cancelled) setMarketingLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // 仅在 salesRange 变化时更新营销总览；首屏由 loadPage 带入，此处用 data 判空跳过首帧
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [salesRange]);
-
   const marketing = data?.marketingOverview;
   const channel = data?.channelUsage;
-
-  const assetTotal = (() => {
-    const rows = data?.assetOverview || [];
-    return {
-      center: '合计',
-      potential: rows.reduce((s, r) => s + r.potential, 0),
-      active: rows.reduce((s, r) => s + r.active, 0),
-      silent: rows.reduce((s, r) => s + r.silent, 0),
-      churned: rows.reduce((s, r) => s + r.churned, 0),
-      total: rows.reduce((s, r) => s + r.total, 0),
-    };
-  })();
+  const showCommerce = !!marketing?.showCommerceMetrics;
 
   const goActivityList = (status?: string) => {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
@@ -181,74 +363,95 @@ const AnalyticsPage: React.FC = () => {
     { key: 'done', label: '执行完成', count: entry?.finished, status: '已结束' },
   ];
 
+  const centerSelectOptions = [
+    { label: ALL_CENTER, value: ALL_CENTER },
+    ...centerOptions,
+  ];
+
   return (
     <PageContainer title={false} className="analytics-page">
-      <div className="analytics-filters">
-        <Space wrap size={8}>
-          <span className="analytics-filter-label">平台</span>
-          <Select
-            mode="multiple"
-            allowClear
-            style={{ minWidth: 280 }}
-            options={centerOptions}
-            value={centerFilter}
-            onChange={setCenterFilter}
-            placeholder="选择平台"
-          />
-        </Space>
+      <div style={{ marginBottom: 12 }}>
+        <PageLogicTitle title="首页" moduleId="analytics" />
       </div>
-
       <Card
         className="analytics-section"
-        loading={loading || marketingLoading}
-        title="营销总览"
+        loading={loading}
+        title="会员总览"
         extra={
-          <Select
-            style={{ width: 120 }}
-            options={RANGE_OPTIONS}
-            value={salesRange}
-            onChange={setSalesRange}
-          />
+          <Space size={12} wrap>
+            <SectionRangeFilter
+              presets={MARKETING_PRESETS}
+              value={salesRange}
+              onChange={setSalesRange}
+            />
+            <Space size={8}>
+              <span className="analytics-filter-label">平台</span>
+              <Select
+                style={{ minWidth: 160 }}
+                options={centerSelectOptions}
+                value={centerFilter}
+                onChange={(v) => setCenterFilter(v || ALL_CENTER)}
+                placeholder="选择平台"
+              />
+            </Space>
+          </Space>
         }
       >
         <span className="sales-updated">数据更新至：{data?.updatedAt || '--'}</span>
-        <div className="sales-grid sales-grid-4">
+        <div className={`sales-grid ${showCommerce ? 'sales-grid-5' : 'sales-grid-2'}`}>
           <div className="sales-metric is-hero">
             <div className="sales-metric-label">
-              营销总金额
-              {tip('所选时间范围内，营销活动归因产生的成交总金额（演示）')}
-            </div>
-            <div className="sales-metric-value">¥ {money(marketing?.marketingAmount)}</div>
-          </div>
-          <div className="sales-metric">
-            <div className="sales-metric-label">
-              营销次数
-              {tip('所选时间范围内活动正式执行的次数（演示）')}
+              累计会员数
+              {tip('平台累计注册会员')}
             </div>
             <div className="sales-metric-value">
-              {(marketing?.marketingTimes ?? 0).toLocaleString()}
-              <span className="metric-unit">次</span>
-            </div>
-          </div>
-          <div className="sales-metric">
-            <div className="sales-metric-label">
-              转化人数
-              {tip('因营销触达产生成交的去重人数（演示）')}
-            </div>
-            <div className="sales-metric-value">
-              {(marketing?.convertUsers ?? 0).toLocaleString()}
+              {(marketing?.memberTotal ?? 0).toLocaleString()}
               <span className="metric-unit">人</span>
             </div>
           </div>
           <div className="sales-metric">
             <div className="sales-metric-label">
-              转化率
-              {tip('转化人数 ÷ 营销触达人数，衡量触达转化效率（演示）')}
+              新增会员数
+              {tip('按新增会员表的注册日期统计')}
             </div>
-            <div className="sales-metric-value is-accent">
-              {(marketing?.convertRate ?? 0).toFixed(2)}%
+            <div className="sales-metric-value">
+              {(marketing?.newMembers ?? 0).toLocaleString()}
+              <span className="metric-unit">人</span>
             </div>
           </div>
+          {showCommerce ? (
+            <>
+              <div className="sales-metric">
+                <div className="sales-metric-label">
+                  访问人数
+                  {tip('按用户行为表的访问日期统计；仅小程序平台有此指标')}
+                </div>
+                <div className="sales-metric-value">
+                  {(marketing?.visitUsers ?? 0).toLocaleString()}
+                  <span className="metric-unit">人</span>
+                </div>
+              </div>
+              <div className="sales-metric">
+                <div className="sales-metric-label">
+                  销售金额
+                  {tip('订单金额，剔除退款与取消支付；仅小程序平台有此指标')}
+                </div>
+                <div className="sales-metric-value">
+                  ¥{(marketing?.salesAmount ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="sales-metric">
+                <div className="sales-metric-label">
+                  订单数量
+                  {tip('订单表统计，剔除已取消订单；仅小程序平台有此指标')}
+                </div>
+                <div className="sales-metric-value">
+                  {(marketing?.orderCount ?? 0).toLocaleString()}
+                  <span className="metric-unit">笔</span>
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
       </Card>
 
@@ -280,8 +483,21 @@ const AnalyticsPage: React.FC = () => {
         <Col xs={24} lg={10} className="analytics-pair-col">
           <Card title="通道用量" loading={loading}>
             <div className="channel-usage-grid">
-              <div className="channel-panel">
-                <div className="channel-panel-meta">短信发送</div>
+              <div
+                className="channel-panel channel-panel-clickable"
+                role="button"
+                tabIndex={0}
+                onClick={() => history.push('/analytics/sms-send-detail')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    history.push('/analytics/sms-send-detail');
+                  }
+                }}
+              >
+                <div className="channel-panel-meta">
+                  短信发送
+                  <span className="channel-panel-link">查看明细</span>
+                </div>
                 <div className="channel-panel-value">
                   {(channel?.smsSent ?? 0).toLocaleString()}
                   <span className="entry-tile-suffix">条</span>
@@ -301,23 +517,28 @@ const AnalyticsPage: React.FC = () => {
 
       <Card
         className="analytics-section"
-        title="营销活动"
+        title={
+          <span>
+            营销活动
+            {tip('仅展示进行中、已结束的活动；草稿 / 待审批 / 已通过 / 已暂停 / 已驳回等不展示。')}
+          </span>
+        }
         loading={loading}
         extra={
-          <Select
-            style={{ width: 120 }}
-            options={RANGE_OPTIONS}
-            value={topRange}
-            onChange={setTopRange}
-          />
+          <SectionRangeFilter presets={ACTIVITY_PRESETS} value={topRange} onChange={setTopRange} />
         }
       >
         <Table
-          className="analytics-table"
+          className="analytics-table analytics-activity-tree"
           size="middle"
           rowKey="id"
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1000 }}
           dataSource={data?.topActivities || []}
+          key={`act-${encodeRange(topRange)}-${actPage.current}`}
+          expandable={{
+            defaultExpandAllRows: false,
+            indentSize: 18,
+          }}
           pagination={{
             ...listPagination,
             current: actPage.current,
@@ -330,24 +551,45 @@ const AnalyticsPage: React.FC = () => {
               title: '序号',
               width: 64,
               align: 'center',
-              render: (_: unknown, __: TopActivityRow, index: number) =>
-                (actPage.current - 1) * actPage.pageSize + index + 1,
+              render: (_: unknown, row: TopActivityRow) => {
+                if (row.id.includes('::')) return '';
+                const idx = (data?.topActivities || []).findIndex((r) => r.id === row.id);
+                return idx < 0 ? '' : idx + 1;
+              },
             },
             {
               title: '活动名称',
               dataIndex: 'name',
               ellipsis: true,
-              width: 180,
-              render: (_, row) => (
-                <a onClick={() => history.push(`/crowd-marketing/activity/report/${row.id}`)}>
-                  {row.name}
-                </a>
-              ),
+              width: 220,
+              render: (_, row) => {
+                const isReachChild = row.id.includes('::');
+                const activityId = isReachChild ? row.id.split('::')[0] : row.id;
+                return (
+                  <a
+                    className={isReachChild ? 'activity-link-child' : undefined}
+                    onClick={() =>
+                      history.push(`/crowd-marketing/activity/report/${activityId}`)
+                    }
+                  >
+                    {isReachChild ? `触达 · ${row.name}` : row.name}
+                  </a>
+                );
+              },
             },
             {
-              title: '营销触达人数',
+              title: '状态',
+              dataIndex: 'status',
+              width: 88,
+              render: (v: string, row) =>
+                row.id.includes('::') ? null : (
+                  <Tag color={v === '进行中' ? 'processing' : 'default'}>{v}</Tag>
+                ),
+            },
+            {
+              title: '触达人数',
               dataIndex: 'reachUsers',
-              width: 118,
+              width: 110,
               align: 'right',
               render: (v: number) => v.toLocaleString(),
             },
@@ -359,15 +601,8 @@ const AnalyticsPage: React.FC = () => {
               render: (v: number) => v.toLocaleString(),
             },
             {
-              title: '加购人数',
-              dataIndex: 'cartUsers',
-              width: 96,
-              align: 'right',
-              render: (v: number) => v.toLocaleString(),
-            },
-            {
-              title: '下单人数',
-              dataIndex: 'orderUsers',
+              title: '参与人数',
+              dataIndex: 'participateUsers',
               width: 96,
               align: 'right',
               render: (v: number) => v.toLocaleString(),
@@ -388,77 +623,24 @@ const AnalyticsPage: React.FC = () => {
         />
       </Card>
 
-      <Card className="analytics-section" title="客户资产概览" loading={loading}>
-        <Table
-          className="analytics-table"
-          size="middle"
-          rowKey="center"
-          pagination={false}
-          dataSource={[...(data?.assetOverview || []), assetTotal]}
-          columns={[
-            { title: '平台', dataIndex: 'center', width: 160 },
-            {
-              title: (
-                <span>
-                  潜客
-                  {tip('尚未成交或处于早期意向的客户（演示）')}
-                </span>
-              ),
-              dataIndex: 'potential',
-              align: 'right',
-              render: (v: number) => v.toLocaleString(),
-            },
-            {
-              title: (
-                <span>
-                  活跃客户
-                  {tip('近周期有登录或下单（演示）')}
-                </span>
-              ),
-              dataIndex: 'active',
-              align: 'right',
-              render: (v: number, row) =>
-                row.center === '合计' ? (
-                  v.toLocaleString()
-                ) : (
-                  <a onClick={() => history.push('/platform-members')}>{v.toLocaleString()}</a>
-                ),
-            },
-            {
-              title: (
-                <span>
-                  沉默客户
-                  {tip('曾活跃、近周期无互动（演示）')}
-                </span>
-              ),
-              dataIndex: 'silent',
-              align: 'right',
-              render: (v: number) => v.toLocaleString(),
-            },
-            {
-              title: (
-                <span>
-                  流失客户
-                  {tip('长期无互动（演示）')}
-                </span>
-              ),
-              dataIndex: 'churned',
-              align: 'right',
-              render: (v: number) => v.toLocaleString(),
-            },
-            {
-              title: (
-                <span>
-                  全体客户
-                  {tip('四态合计')}
-                </span>
-              ),
-              dataIndex: 'total',
-              align: 'right',
-              render: (v: number) => v.toLocaleString(),
-            },
-          ]}
-        />
+      <Card
+        className="analytics-section"
+        title={
+          <span>
+            会员与访问趋势
+            {tip('折线指标数据来自 长寿工惠、山城工惠、国企优品、文旅惠 小程序。')}
+          </span>
+        }
+        loading={loading}
+        extra={
+          <SectionRangeFilter
+            presets={ASSET_PRESETS}
+            value={assetRange}
+            onChange={setAssetRange}
+          />
+        }
+      >
+        <DualLineChart data={data?.assetTrend || []} />
       </Card>
     </PageContainer>
   );

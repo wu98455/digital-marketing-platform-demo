@@ -15,7 +15,11 @@ export type OpPermission =
   | 'activity.write'
   | 'activity.approve'
   | 'activity.execute'
-  | 'system.manage';
+  | 'system.manage'
+  | 'smsTemplate.write'
+  | 'smsTemplate.approve'
+  /** 查看脱敏数据（手机号明文，页面眼睛；导出仍脱敏） */
+  | 'sensitive.view';
 
 export type SystemUser = {
   id: string;
@@ -80,45 +84,106 @@ export type OrgPerson = {
   status: '在职' | '离职';
 };
 
-const USERS_KEY = 'dmp-system-users-v2';
-const ROLES_KEY = 'dmp-system-roles-v2';
+const USERS_KEY = 'dmp-system-users-v4';
+const ROLES_KEY = 'dmp-system-roles-v4';
 const MENU_TREE_KEY = 'dmp-system-menu-tree-v10';
 const AUDIT_KEY = 'dmp-system-audit';
 const ORG_TREE_KEY = 'dmp-system-org-tree-v3';
-const ORG_PERSONS_KEY = 'dmp-system-org-persons-v3';
+const ORG_PERSONS_KEY = 'dmp-system-org-persons-v4';
 
 const ALL_CENTERS: MarketingCenter[] = [...MARKETING_CENTERS];
+
+/** 旧版仅 4 平台的「全选」角色，升级为含景区平台的全量 */
+const LEGACY_FULL_CENTERS = ['长寿工惠', '山城工惠', '国企优品', '文旅惠'] as const;
+
+function migrateRoleCenters(centers?: string[] | null): MarketingCenter[] {
+  const normalized = normalizeCenters(centers?.length ? centers : ALL_CENTERS);
+  const isLegacyFull =
+    normalized.length === LEGACY_FULL_CENTERS.length &&
+    LEGACY_FULL_CENTERS.every((c) => normalized.includes(c as MarketingCenter));
+  return isLegacyFull ? [...ALL_CENTERS] : normalized;
+}
 
 const ALL_MENUS: MenuAccessKey[] = [
   'welcome',
   'platform-members',
   'tag-center',
-  'crowd',
   'crowd-marketing',
   'marketing-activity',
   'activity-template',
   'node-record',
   'system',
+  'system-sms-templates',
   'system-users',
   'system-roles',
   'system-menus',
   'system-audit',
-  'system-org',
+  'system-points-config',
   'tag-center-list',
   'tag-center-product',
   'tag-center-campaign',
 ];
 
-/** 已下线菜单：从本地持久化树/角色权限中剔除 */
-const REMOVED_MENU_KEYS = new Set(['tag-center-store', 'tag-center-customer']);
+/** 业务菜单（不含系统管理及其子菜单） */
+const BUSINESS_MENUS: MenuAccessKey[] = [
+  'welcome',
+  'platform-members',
+  'tag-center',
+  'tag-center-list',
+  'tag-center-product',
+  'tag-center-campaign',
+  'crowd-marketing',
+  'marketing-activity',
+  'activity-template',
+  'node-record',
+];
 
-/** 角色菜单键迁移：旧人员数据 → 平台会员 */
+/** 业务操作（不含系统管理 / 短信模板审批流） */
+const BUSINESS_OPS: OpPermission[] = [
+  'tag.write',
+  'activity.write',
+  'activity.approve',
+  'activity.execute',
+];
+
+/** 已下线菜单：从本地持久化树/角色权限中剔除 */
+const REMOVED_MENU_KEYS = new Set([
+  'tag-center-store',
+  'tag-center-customer',
+  'system-org',
+  'crowd',
+]);
+
+/** 角色菜单键迁移：旧人员数据 → 平台会员；组织架构 → 积分配置 */
 function migrateRoleMenus(menus: MenuAccessKey[] | undefined): MenuAccessKey[] {
   let next = (menus || []).filter((k) => !REMOVED_MENU_KEYS.has(k));
   const hadCustomer =
     (menus || []).includes('tag-center-customer') || (menus || []).includes('tag-center');
   if (hadCustomer && !next.includes('platform-members')) {
     next = [...next, 'platform-members'];
+  }
+  if (next.includes('system') && !next.includes('system-sms-templates')) {
+    next = [...next, 'system-sms-templates'];
+  }
+  if (
+    ((menus || []).includes('system-org') || next.includes('system')) &&
+    !next.includes('system-points-config')
+  ) {
+    next = [...next, 'system-points-config'];
+  }
+  return next;
+}
+
+function migrateRoleOperations(ops: OpPermission[] | undefined): OpPermission[] {
+  const next = [...(ops || [])];
+  const add = (op: OpPermission) => {
+    if (!next.includes(op)) next.push(op);
+  };
+  // 系统管理员默认补齐短信模板与脱敏查看
+  if (next.includes('system.manage')) {
+    add('smsTemplate.write');
+    add('smsTemplate.approve');
+    add('sensitive.view');
   }
   return next;
 }
@@ -131,38 +196,39 @@ export const DEFAULT_ROLES: SystemRole[] = [
     menus: [...ALL_MENUS],
     operations: [
       'tag.write',
-      'crowd.write',
       'activity.write',
       'activity.approve',
       'activity.execute',
       'system.manage',
+      'smsTemplate.write',
+      'smsTemplate.approve',
+      'sensitive.view',
     ],
     centers: [...ALL_CENTERS],
   },
   {
-    id: 'tagger',
-    name: '打标与人群运营',
-    description: '人群标签与目标人群读写',
-    menus: ['welcome', 'platform-members', 'tag-center', 'crowd'],
-    operations: ['tag.write', 'crowd.write'],
-    centers: ['长寿工惠', '山城工惠'],
+    id: 'customer_dept',
+    name: '客户部门',
+    description: '业务全开（不含系统管理）；可查看脱敏数据',
+    menus: [...BUSINESS_MENUS],
+    operations: [...BUSINESS_OPS, 'sensitive.view'],
+    centers: [...ALL_CENTERS],
   },
   {
-    id: 'marketer',
-    name: '营销活动运营',
-    description: '营销管理读写；标签与人群只读选用',
-    menus: [
-      'welcome',
-      'platform-members',
-      'tag-center',
-      'crowd',
-      'crowd-marketing',
-      'marketing-activity',
-      'activity-template',
-      'node-record',
-    ],
-    operations: ['activity.write', 'activity.approve', 'activity.execute'],
-    centers: ['山城工惠', '国企优品', '文旅惠'],
+    id: 'ops_dept',
+    name: '运维部门',
+    description: '业务全开（不含系统管理）；不可查看脱敏数据',
+    menus: [...BUSINESS_MENUS],
+    operations: [...BUSINESS_OPS],
+    centers: [...ALL_CENTERS],
+  },
+  {
+    id: 'college',
+    name: '高校人员',
+    description: '业务全开（不含系统管理）；不可查看脱敏数据',
+    menus: [...BUSINESS_MENUS],
+    operations: [...BUSINESS_OPS],
+    centers: [...ALL_CENTERS],
   },
 ];
 
@@ -174,7 +240,7 @@ export const DEFAULT_USERS: SystemUser[] = [
     password: '123456',
     status: '启用',
     roleId: 'admin',
-    approverIds: ['WangSiyi', 'JiangYajuan', 'marketer'],
+    approverIds: ['WangSiyi', 'JiangYajuan', 'customer'],
     allowSelfApprove: true,
     lastLoginAt: '2026-08-10 10:00:00',
   },
@@ -189,25 +255,37 @@ export const DEFAULT_USERS: SystemUser[] = [
     allowSelfApprove: true,
   },
   {
-    id: 'u-tagger',
-    username: 'tagger',
-    name: '打标运营',
+    id: 'u-customer',
+    username: 'customer',
+    name: '客户部门账号',
     password: '123456',
     status: '启用',
-    roleId: 'tagger',
-    approverIds: [],
+    roleId: 'customer_dept',
+    approverIds: ['demo', 'WangSiyi'],
     allowSelfApprove: false,
+    lastLoginAt: '2026-08-09 14:00:00',
   },
   {
-    id: 'u-marketer',
-    username: 'marketer',
-    name: '营销运营',
+    id: 'u-ops',
+    username: 'ops',
+    name: '运维部门账号',
     password: '123456',
     status: '启用',
-    roleId: 'marketer',
-    approverIds: ['demo', 'WangSiyi', 'JiangYajuan'],
+    roleId: 'ops_dept',
+    approverIds: ['demo'],
     allowSelfApprove: false,
-    lastLoginAt: '2026-08-09 16:20:00',
+    lastLoginAt: '2026-08-09 15:00:00',
+  },
+  {
+    id: 'u-college',
+    username: 'college',
+    name: '高校人员账号',
+    password: '123456',
+    status: '启用',
+    roleId: 'college',
+    approverIds: ['demo'],
+    allowSelfApprove: false,
+    lastLoginAt: '2026-08-09 16:00:00',
   },
   {
     id: 'u-wang',
@@ -215,7 +293,7 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '王思怡',
     password: '123456',
     status: '启用',
-    roleId: 'marketer',
+    roleId: 'customer_dept',
     approverIds: ['demo', 'JiangYajuan'],
     allowSelfApprove: true,
   },
@@ -225,7 +303,7 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '蒋雅娟',
     password: '123456',
     status: '启用',
-    roleId: 'marketer',
+    roleId: 'ops_dept',
     approverIds: ['demo', 'WangSiyi'],
     allowSelfApprove: false,
   },
@@ -279,14 +357,13 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
       },
     ],
   },
-  { key: 'crowd', path: '/crowd', name: '目标人群', icon: 'UsergroupAddOutlined', builtin: true, order: 3 },
   {
     key: 'crowd-marketing',
     path: '/crowd-marketing',
     name: '营销管理',
     icon: 'NotificationOutlined',
     builtin: true,
-    order: 4,
+    order: 3,
     children: [
       {
         key: 'marketing-activity',
@@ -317,11 +394,24 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
     name: '系统管理',
     icon: 'SettingOutlined',
     builtin: true,
-    order: 5,
+    order: 4,
     children: [
-      { key: 'system-users', path: '/system/users', name: '用户管理', builtin: true, order: 0 },
-      { key: 'system-roles', path: '/system/roles', name: '角色权限', builtin: true, order: 1 },
-      { key: 'system-org', path: '/system/org', name: '组织架构', builtin: true, order: 2 },
+      {
+        key: 'system-sms-templates',
+        path: '/system/sms-templates',
+        name: '短信模板',
+        builtin: true,
+        order: -1,
+      },
+      {
+        key: 'system-points-config',
+        path: '/system/points-config',
+        name: '积分配置',
+        builtin: true,
+        order: 0,
+      },
+      { key: 'system-users', path: '/system/users', name: '用户管理', builtin: true, order: 1 },
+      { key: 'system-roles', path: '/system/roles', name: '角色权限', builtin: true, order: 2 },
       { key: 'system-menus', path: '/system/menus', name: '菜单管理', builtin: true, order: 3 },
       { key: 'system-audit', path: '/system/audit', name: '操作日志', builtin: true, order: 4 },
     ],
@@ -364,7 +454,7 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
     id: 'p1',
     orgKey: 'dept-gy-rd',
     name: '张研发',
-    phone: '138****1001',
+    phone: '13800101001',
     role: '工程师',
     status: '在职',
   },
@@ -372,7 +462,7 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
     id: 'p2',
     orgKey: 'dept-gy-rd',
     name: '李前端',
-    phone: '138****1002',
+    phone: '13800101002',
     role: '前端开发',
     status: '在职',
   },
@@ -380,7 +470,7 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
     id: 'p3',
     orgKey: 'dept-gy-mk',
     name: '王市场',
-    phone: '138****1003',
+    phone: '13800101003',
     role: '运营专员',
     status: '在职',
   },
@@ -388,7 +478,7 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
     id: 'p4',
     orgKey: 'dept-cq-zh',
     name: '赵综合',
-    phone: '138****2001',
+    phone: '13800102001',
     role: '行政',
     status: '在职',
   },
@@ -396,7 +486,7 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
     id: 'p5',
     orgKey: 'dept-wl-yx',
     name: '钱营销',
-    phone: '138****3001',
+    phone: '13800103001',
     role: '营销经理',
     status: '在职',
   },
@@ -405,17 +495,17 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
 function buildSeedAuditLogs(): AuditLog[] {
   const actions: Array<{ actor: string; action: string; detail: string; dayOffset: number; hour: number }> = [
     { actor: 'demo', action: '登录', detail: '演示管理员登录', dayOffset: 0, hour: 9 },
-    { actor: 'demo', action: '编辑用户', detail: 'marketer · 更新审批人', dayOffset: 0, hour: 9 },
+    { actor: 'demo', action: '编辑用户', detail: 'customer · 更新审批人', dayOffset: 0, hour: 9 },
     { actor: 'demo', action: '新建角色', detail: '活动审核专员', dayOffset: 0, hour: 10 },
-    { actor: 'demo', action: '编辑角色', detail: '营销活动运营 · 菜单权限', dayOffset: 0, hour: 10 },
+    { actor: 'demo', action: '编辑角色', detail: '客户部门 · 菜单权限', dayOffset: 0, hour: 10 },
     { actor: 'demo', action: '更新菜单', detail: '将「目标人群」改名为「人群包」', dayOffset: 0, hour: 11 },
-    { actor: 'marketer', action: '登录', detail: '营销运营登录', dayOffset: 0, hour: 11 },
-    { actor: 'marketer', action: '创建活动', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 12 },
+    { actor: 'customer', action: '登录', detail: '客户部门登录', dayOffset: 0, hour: 11 },
+    { actor: 'customer', action: '创建活动', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 12 },
     { actor: 'WangSiyi', action: '审批通过', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 14 },
-    { actor: 'marketer', action: '正式执行', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 15 },
-    { actor: 'tagger', action: '登录', detail: '打标运营登录', dayOffset: 1, hour: 9 },
-    { actor: 'tagger', action: '重新打标', detail: '近90天订单金额大于等于500', dayOffset: 1, hour: 10 },
-    { actor: 'tagger', action: '新建标签规则', detail: '近30天下单会员', dayOffset: 1, hour: 11 },
+    { actor: 'customer', action: '正式执行', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 15 },
+    { actor: 'ops', action: '登录', detail: '运维部门登录', dayOffset: 1, hour: 9 },
+    { actor: 'ops', action: '重新打标', detail: '近90天订单金额大于等于500', dayOffset: 1, hour: 10 },
+    { actor: 'college', action: '新建标签规则', detail: '近30天下单会员', dayOffset: 1, hour: 11 },
     { actor: 'demo', action: '新建用户', detail: 'ops01', dayOffset: 1, hour: 14 },
     { actor: 'demo', action: '重置密码', detail: 'ops01', dayOffset: 1, hour: 14 },
     { actor: 'JiangYajuan', action: '登录', detail: '', dayOffset: 1, hour: 16 },
@@ -424,14 +514,14 @@ function buildSeedAuditLogs(): AuditLog[] {
     { actor: 'demo', action: '删除菜单', detail: '帮助中心（外链）', dayOffset: 2, hour: 10 },
     { actor: 'demo', action: '重置菜单默认', detail: '', dayOffset: 2, hour: 10 },
     { actor: 'admin', action: '登录', detail: '系统管理员登录', dayOffset: 2, hour: 11 },
-    { actor: 'marketer', action: '创建活动', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 13 },
+    { actor: 'customer', action: '创建活动', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 13 },
     { actor: 'demo', action: '审批通过', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 15 },
-    { actor: 'marketer', action: '正式执行', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 16 },
-    { actor: 'tagger', action: '新建人群', detail: '暑期亲子游意向', dayOffset: 3, hour: 10 },
+    { actor: 'customer', action: '正式执行', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 16 },
+    { actor: 'college', action: '新建人群', detail: '暑期亲子游意向', dayOffset: 3, hour: 10 },
     { actor: 'demo', action: '编辑用户', detail: 'WangSiyi · 允许自审', dayOffset: 3, hour: 11 },
     { actor: 'demo', action: '登录', detail: '演示管理员登录', dayOffset: 3, hour: 18 },
     { actor: 'WangSiyi', action: '审批通过', detail: '节日关怀触达-2', dayOffset: 4, hour: 9 },
-    { actor: 'demo', action: '编辑角色', detail: '打标与人群运营', dayOffset: 4, hour: 14 },
+    { actor: 'demo', action: '编辑角色', detail: '运维部门', dayOffset: 4, hour: 14 },
   ];
 
   const base = new Date();
@@ -511,7 +601,7 @@ function markBuiltin(nodes: MenuTreeNode[]): MenuTreeNode[] {
   }));
 }
 
-/** 本地持久化菜单树：补「平台会员」、去掉旧人员数据、首页命名对齐 */
+/** 本地持久化菜单树：补「平台会员」、去掉旧人员数据、首页命名对齐、补短信模板 */
 function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
   let next = nodes.map((n) => {
     if (n.key === 'welcome') {
@@ -525,6 +615,52 @@ function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
       return {
         ...n,
         children: n.children.filter((c) => c.key !== 'tag-center-customer'),
+      };
+    }
+    if (n.key === 'system') {
+      const children = [...(n.children || [])].filter((c) => c.key !== 'system-org');
+      if (!children.some((c) => c.key === 'system-sms-templates')) {
+        children.unshift({
+          key: 'system-sms-templates',
+          path: '/system/sms-templates',
+          name: '短信模板',
+          builtin: true,
+          order: -1,
+        });
+      }
+      const smsIdx = children.findIndex((c) => c.key === 'system-sms-templates');
+      if (!children.some((c) => c.key === 'system-points-config')) {
+        children.splice(smsIdx >= 0 ? smsIdx + 1 : 0, 0, {
+          key: 'system-points-config',
+          path: '/system/points-config',
+          name: '积分配置',
+          builtin: true,
+          order: 0,
+        });
+      }
+      return {
+        ...n,
+        children: children.map((c) => {
+          if (c.key === 'system-sms-templates') {
+            return {
+              ...c,
+              name: '短信模板',
+              path: '/system/sms-templates',
+              order: -1,
+              builtin: true,
+            };
+          }
+          if (c.key === 'system-points-config') {
+            return {
+              ...c,
+              name: '积分配置',
+              path: '/system/points-config',
+              order: 0,
+              builtin: true,
+            };
+          }
+          return c;
+        }),
       };
     }
     return n;
@@ -574,7 +710,8 @@ export function getRoles(): SystemRole[] {
     ).map((r) => ({
       ...r,
       menus: migrateRoleMenus(r.menus),
-      centers: normalizeCenters(r.centers?.length ? r.centers : ALL_CENTERS),
+      operations: migrateRoleOperations(r.operations),
+      centers: migrateRoleCenters(r.centers),
     }));
   }
   return rolesMem;
@@ -584,7 +721,8 @@ export function saveRoles(list: SystemRole[]) {
   rolesMem = list.map((r) => ({
     ...r,
     menus: migrateRoleMenus(r.menus),
-    centers: normalizeCenters(r.centers),
+    operations: migrateRoleOperations(r.operations),
+    centers: migrateRoleCenters(r.centers),
   }));
   writeJson(ROLES_KEY, rolesMem);
 }
@@ -857,7 +995,7 @@ export function getCentersForUsername(username?: string): MarketingCenter[] {
   const user = findUserByUsername(username);
   if (!user) return [...ALL_CENTERS];
   const role = getRoleById(user.roleId);
-  return normalizeCenters(role.centers?.length ? role.centers : ALL_CENTERS);
+  return migrateRoleCenters(role.centers);
 }
 
 export function isAdminUsername(username?: string) {
@@ -888,7 +1026,7 @@ export function validateActivityApprover(creatorUsername: string, approver: stri
   if (!user) return '创建人账号不存在，请重新登录';
   const options = getApproverOptionsForCreator(creatorUsername);
   if (!options.length) {
-    return '请先在用户管理中为当前账号配置「我的活动审批人」';
+    return '请先在用户管理中为当前账号配置「审批人」';
   }
   if (!options.includes(approver)) {
     return '审批人不在您的可选名单中';

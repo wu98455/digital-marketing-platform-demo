@@ -4,6 +4,7 @@ import { request } from '@umijs/max';
 import { Button, message } from 'antd';
 import React, { useRef } from 'react';
 import CenterTags from '@/components/CenterTags';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import type { AuditLog } from '@/utils/systemAdminStore';
 
@@ -120,6 +121,7 @@ const SystemAuditPage: React.FC = () => {
   return (
     <PageContainer title={false}>
       <ProTable<AuditLog>
+        headerTitle={<PageLogicTitle title="操作日志" moduleId="system-audit" />}
         rowKey="id"
         actionRef={actionRef}
         columns={columns}

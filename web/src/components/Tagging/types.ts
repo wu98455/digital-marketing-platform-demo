@@ -8,6 +8,8 @@ export type TagGroup = {
 export type TagItem = {
   group: string;
   tag: string;
+  /** 最后打标人用户名 */
+  lastBy?: string;
 };
 
 export const tagKey = (item: TagItem) => `${item.group}::${item.tag}`;

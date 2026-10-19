@@ -10,24 +10,56 @@ import { request, useModel } from '@umijs/max';
 import { Button, Checkbox, Form, Modal, Space, Tree, message } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import { CENTER_OPTIONS, MARKETING_CENTERS } from '@/utils/centers';
 import type { MenuTreeNode, OpPermission, SystemRole } from '@/utils/systemAdminStore';
 
 const MENU_PREFIX = 'menu:';
 const OP_PREFIX = 'op:';
+const GROUP_PREFIX = 'group:';
 
-/** 操作权限挂到对应业务菜单下，按菜单树顺序展示 */
+/**
+ * 操作权限只挂在「叶子菜单」下（有子菜单的一级/分组不挂查看、编辑）。
+ * 同一操作挂多个叶子时用 `op:xxx#menuKey` 保证 Tree key 唯一，保存时去后缀去重。
+ */
 const OPS_UNDER_MENU: Record<string, { key: OpPermission; title: string }[]> = {
-  'tag-center': [{ key: 'tag.write', title: '标签规则写' }],
-  crowd: [{ key: 'crowd.write', title: '人群写' }],
-  'marketing-activity': [
-    { key: 'activity.write', title: '活动写' },
-    { key: 'activity.approve', title: '活动审批' },
-    { key: 'activity.execute', title: '正式执行' },
+  'platform-members': [{ key: 'sensitive.view', title: '查看脱敏数据' }],
+  'tag-center-list': [
+    { key: 'tag.write', title: '编辑' },
+    { key: 'sensitive.view', title: '查看脱敏数据' },
   ],
-  system: [{ key: 'system.manage', title: '系统管理操作' }],
+  'tag-center-product': [{ key: 'tag.write', title: '编辑' }],
+  'tag-center-campaign': [{ key: 'tag.write', title: '编辑' }],
+  'marketing-activity': [
+    { key: 'activity.write', title: '编辑' },
+    { key: 'activity.approve', title: '审批' },
+    { key: 'activity.execute', title: '正式执行' },
+    { key: 'sensitive.view', title: '查看脱敏数据' },
+  ],
+  'system-sms-templates': [
+    { key: 'smsTemplate.write', title: '编辑' },
+    { key: 'smsTemplate.approve', title: '审批' },
+  ],
+  'system-points-config': [{ key: 'system.manage', title: '编辑' }],
+  'system-users': [{ key: 'system.manage', title: '编辑' }],
+  'system-roles': [{ key: 'system.manage', title: '编辑' }],
+  'system-menus': [{ key: 'system.manage', title: '编辑' }],
 };
+
+function opTreeKey(opKey: OpPermission, menuKey: string) {
+  return `${OP_PREFIX}${opKey}#${menuKey}`;
+}
+
+function parseOpKey(treeKey: string): OpPermission | null {
+  if (!treeKey.startsWith(OP_PREFIX)) return null;
+  const raw = treeKey.slice(OP_PREFIX.length);
+  return (raw.split('#')[0] || raw) as OpPermission;
+}
+
+function visibleChildren(n: MenuTreeNode): MenuTreeNode[] {
+  return (n.children || []).filter((c) => !c.hideInMenu);
+}
 
 function buildPermissionTree(menuTree: MenuTreeNode[]): DataNode[] {
   const walk = (nodes: MenuTreeNode[]): DataNode[] =>
@@ -35,20 +67,66 @@ function buildPermissionTree(menuTree: MenuTreeNode[]): DataNode[] {
       .filter((n) => !n.hideInMenu)
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map((n) => {
-        const menuChildren = n.children?.length ? walk(n.children) : [];
+        const kids = visibleChildren(n);
+        if (kids.length) {
+          // 有子菜单：分组节点只展示子菜单，不挂本级查看/编辑
+          return {
+            key: `${GROUP_PREFIX}${n.key}`,
+            title: n.name,
+            children: walk(kids),
+          };
+        }
+        // 叶子菜单：直接挂查看 + 本页操作权限
         const opChildren: DataNode[] = (OPS_UNDER_MENU[n.key] || []).map((op) => ({
-          key: `${OP_PREFIX}${op.key}`,
+          key: opTreeKey(op.key, n.key),
           title: op.title,
           isLeaf: true,
         }));
-        const children = [...menuChildren, ...opChildren];
         return {
-          key: `${MENU_PREFIX}${n.key}`,
+          key: `${GROUP_PREFIX}${n.key}`,
           title: n.name,
-          children: children.length ? children : undefined,
+          children: [
+            { key: `${MENU_PREFIX}${n.key}`, title: '查看', isLeaf: true },
+            ...opChildren,
+          ],
         };
       });
   return walk(menuTree);
+}
+
+/** 勾选子菜单时补上祖先菜单 key，保证侧栏父级路由仍可访问 */
+function withAncestorMenus(menuKeys: string[], menuTree: MenuTreeNode[]): string[] {
+  const set = new Set(menuKeys);
+  const findTrail = (nodes: MenuTreeNode[], target: string, trail: string[]): string[] | null => {
+    for (const n of nodes) {
+      const next = [...trail, n.key];
+      if (n.key === target) return trail;
+      if (n.children?.length) {
+        const hit = findTrail(n.children, target, next);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  [...set].forEach((key) => {
+    const ancestors = findTrail(menuTree, key, []);
+    ancestors?.forEach((a) => set.add(a));
+  });
+  return [...set];
+}
+
+/** 角色里若只存了父级菜单，展开为所有后代，便于勾选叶子「查看」回显 */
+function expandDescendantMenus(menuKeys: string[], menuTree: MenuTreeNode[]): Set<string> {
+  const set = new Set(menuKeys);
+  const walk = (nodes: MenuTreeNode[], parentGranted: boolean) => {
+    nodes.forEach((n) => {
+      const granted = parentGranted || set.has(n.key);
+      if (granted) set.add(n.key);
+      if (n.children?.length) walk(n.children, granted);
+    });
+  };
+  walk(menuTree, false);
+  return set;
 }
 
 function collectTreeKeys(nodes: DataNode[]): string[] {
@@ -63,21 +141,37 @@ function collectTreeKeys(nodes: DataNode[]): string[] {
   return keys;
 }
 
-function roleToCheckedKeys(role: Partial<SystemRole> | null): string[] {
-  const menus = (role?.menus || []).map((m) => `${MENU_PREFIX}${m}`);
-  const ops = (role?.operations || []).map((o) => `${OP_PREFIX}${o}`);
-  return [...menus, ...ops];
+function roleToCheckedKeys(
+  role: Partial<SystemRole> | null,
+  menuTree: MenuTreeNode[],
+  permissionTree: DataNode[],
+): string[] {
+  const menus = expandDescendantMenus(role?.menus || [], menuTree);
+  const ops = new Set(role?.operations || []);
+  const keys: string[] = [];
+  collectTreeKeys(permissionTree).forEach((k) => {
+    if (k.startsWith(MENU_PREFIX) && menus.has(k.slice(MENU_PREFIX.length))) {
+      keys.push(k);
+    }
+    const op = parseOpKey(k);
+    if (op && ops.has(op)) keys.push(k);
+  });
+  return keys;
 }
 
-function checkedKeysToRole(keys: React.Key[]) {
+function checkedKeysToRole(keys: React.Key[], menuTree: MenuTreeNode[]) {
   const menus: string[] = [];
-  const operations: OpPermission[] = [];
+  const opSet = new Set<OpPermission>();
   keys.forEach((k) => {
     const key = String(k);
     if (key.startsWith(MENU_PREFIX)) menus.push(key.slice(MENU_PREFIX.length));
-    if (key.startsWith(OP_PREFIX)) operations.push(key.slice(OP_PREFIX.length) as OpPermission);
+    const op = parseOpKey(key);
+    if (op) opSet.add(op);
   });
-  return { menus, operations };
+  return {
+    menus: withAncestorMenus(menus, menuTree),
+    operations: [...opSet],
+  };
 }
 
 const SystemRolesPage: React.FC = () => {
@@ -97,7 +191,9 @@ const SystemRolesPage: React.FC = () => {
 
   const loadMenuTree = async () => {
     const res = await request<{ data: { tree: MenuTreeNode[] } }>('/api/system/menus');
-    setMenuTree(res.data?.tree || []);
+    const tree = res.data?.tree || [];
+    setMenuTree(tree);
+    return tree;
   };
 
   useEffect(() => {
@@ -105,9 +201,10 @@ const SystemRolesPage: React.FC = () => {
   }, []);
 
   const openModal = async (role: SystemRole | null) => {
-    await loadMenuTree();
+    const tree = await loadMenuTree();
+    const permTree = buildPermissionTree(tree);
     setEditing(role);
-    setCheckedKeys(roleToCheckedKeys(role));
+    setCheckedKeys(roleToCheckedKeys(role, tree, permTree));
     setCenters(role?.centers?.length ? [...role.centers] : [...MARKETING_CENTERS]);
     setTreeExpanded(false);
     setExpandedKeys([]);
@@ -192,6 +289,7 @@ const SystemRolesPage: React.FC = () => {
         </a>,
         <a
           key="del"
+          style={{ color: '#ff4d4f' }}
           onClick={() => {
             Modal.confirm({
               title: `删除角色「${row.name}」？`,
@@ -221,6 +319,7 @@ const SystemRolesPage: React.FC = () => {
   return (
     <PageContainer title={false}>
       <ProTable<SystemRole>
+        headerTitle={<PageLogicTitle title="角色权限" moduleId="system-roles" />}
         rowKey="id"
         actionRef={actionRef}
         columns={columns}
@@ -264,7 +363,7 @@ const SystemRolesPage: React.FC = () => {
           style: { top: 48 },
         }}
         onFinish={async (values) => {
-          const { menus, operations } = checkedKeysToRole(checkedKeys);
+          const { menus, operations } = checkedKeysToRole(checkedKeys, menuTree);
           if (!centers.length) {
             message.error('请至少选择一个平台（数据权限）');
             return false;
@@ -310,7 +409,7 @@ const SystemRolesPage: React.FC = () => {
         </Form.Item>
         <Form.Item
           label="菜单与操作权限"
-          extra="按侧栏菜单顺序展示；勾选父级可联动子级。叶子节点中带「写/审批/执行」的为操作权限。"
+          extra="有子菜单的只展开子页面；每个叶子页面下勾选「查看」及「编辑 / 审批 / 正式执行」等操作。仅一级菜单则直接在该菜单下显示权限项。"
         >
           <Space style={{ marginBottom: 8 }} wrap>
             <Checkbox

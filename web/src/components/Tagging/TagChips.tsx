@@ -1,4 +1,4 @@
-import { Popover, Space, Tag, Typography } from 'antd';
+import { Popover, Space, Tag, Tooltip, Typography } from 'antd';
 import React from 'react';
 import type { TagGroup, TagItem } from './types';
 import { colorForGroup } from './types';
@@ -10,6 +10,8 @@ type Props = {
   maxVisible?: number;
   onClick?: () => void;
   emptyText?: string;
+  /** 仅详情展示最后打标人 */
+  showLastBy?: boolean;
 };
 
 const TagChips: React.FC<Props> = ({
@@ -18,6 +20,7 @@ const TagChips: React.FC<Props> = ({
   maxVisible = 3,
   onClick,
   emptyText = '暂无标签',
+  showLastBy = false,
 }) => {
   if (!tags.length) {
     return (
@@ -34,15 +37,27 @@ const TagChips: React.FC<Props> = ({
   const visible = tags.slice(0, maxVisible);
   const rest = tags.slice(maxVisible);
 
-  const chip = (item: TagItem) => (
-    <Tag
-      key={`${item.group}::${item.tag}`}
-      color={colorForGroup(item.group, catalog)}
-      style={{ marginInlineEnd: 0, cursor: onClick ? 'pointer' : undefined }}
-    >
-      {item.tag}
-    </Tag>
-  );
+  const chip = (item: TagItem) => {
+    const node = (
+      <Tag
+        key={`${item.group}::${item.tag}`}
+        color={colorForGroup(item.group, catalog)}
+        style={{ marginInlineEnd: 0, cursor: onClick ? 'pointer' : undefined }}
+      >
+        {item.tag}
+        {showLastBy && item.lastBy ? (
+          <span style={{ marginLeft: 4, opacity: 0.85 }}>{item.lastBy}</span>
+        ) : null}
+      </Tag>
+    );
+    return showLastBy && item.lastBy ? (
+      <Tooltip key={`${item.group}::${item.tag}`} title={`最后打标人：${item.lastBy}`}>
+        {node}
+      </Tooltip>
+    ) : (
+      node
+    );
+  };
 
   const body = (
     <Space

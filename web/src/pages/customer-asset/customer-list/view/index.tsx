@@ -3,6 +3,9 @@ import { history, request, useLocation, useParams } from '@umijs/max';
 import { Card, Col, Empty, Row, Spin, Tabs, Tag, Typography, message } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CUSTOMER_TAG_CATALOG, TagChips, flattenGroups, useTagCatalog } from '@/components/Tagging';
+import { MaskedPhone, MaskedPhoneScope } from '@/components/MaskedPhone';
+import TitleWithTip from '@/components/TitleWithTip';
+import { MARKETING_CENTERS } from '@/utils/centers';
 import { listPagination } from '@/utils/listSearch';
 import { pageHeader } from '@/utils/pageHeader';
 import EditCustomerTagsModal, {
@@ -31,7 +34,10 @@ type DynamicRow = {
 
 type OrderRow = {
   orderNo: string;
-  store: string;
+  /** 平台（8 大平台之一） */
+  platform: string;
+  /** 兼容旧字段 */
+  store?: string;
   productName: string;
   amount: number;
   status: string;
@@ -40,6 +46,10 @@ type OrderRow = {
   reviewScore?: number;
   reviewContent?: string;
 };
+
+function orderPlatform(row: OrderRow) {
+  return row.platform || row.store || '';
+}
 
 const TAG_GROUP_ORDER = CUSTOMER_TAG_CATALOG.map((g) => g.group);
 
@@ -151,27 +161,55 @@ const CustomerViewPage: React.FC = () => {
           <ProDescriptions column={3} size="small" style={{ marginBottom: 16 }}>
             <ProDescriptions.Item label="会员 OneID">{oneId}</ProDescriptions.Item>
             <ProDescriptions.Item label="姓名">{data?.name || '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="手机号">{data?.phoneMasked || '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="用户类型">{data?.userType || '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="可用积分">
-              {data?.availablePoints == null ? '-' : Number(data.availablePoints).toLocaleString()}
+            <ProDescriptions.Item label="手机号">
+              <MaskedPhoneScope>
+                <MaskedPhone
+                  rowKey={data?.id || 'detail'}
+                  masked={data?.phoneMasked}
+                  plain={(data as any)?.phone}
+                />
+              </MaskedPhoneScope>
             </ProDescriptions.Item>
-            <ProDescriptions.Item label="消费订单数">{data?.orderCount ?? '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="消费金额(元)">
+            <ProDescriptions.Item label="用户类型">{data?.userType || '-'}</ProDescriptions.Item>
+            <ProDescriptions.Item
+              label={
+                <TitleWithTip title="下单数量" tip="该用户在所有平台的订单总和" />
+              }
+            >
+              {data?.orderCount ?? '-'}
+            </ProDescriptions.Item>
+            <ProDescriptions.Item
+              label={
+                <TitleWithTip
+                  title="消费金额（元）"
+                  tip="该用户在所有平台下单金额总和"
+                />
+              }
+            >
               {data?.consumeAmount == null
                 ? '-'
                 : Number(data.consumeAmount).toLocaleString(undefined, {
                     minimumFractionDigits: 2,
                   })}
             </ProDescriptions.Item>
-            <ProDescriptions.Item label="积分兑换订单数">
-              {data?.pointsExchangeOrderCount ?? '-'}
+            <ProDescriptions.Item
+              label={
+                <TitleWithTip
+                  title="首次注册时间"
+                  tip={
+                    fromPlatformMembers
+                      ? `取「${
+                          (data?.centers || [])[0] || '首次注册所在平台'
+                        }」的首次注册时间（当前绑定平台中最早注册的那个）`
+                      : '该会员的首次注册时间'
+                  }
+                />
+              }
+            >
+              {data?.registeredAt || '-'}
             </ProDescriptions.Item>
-            <ProDescriptions.Item label="录入方式">{data?.enterWay || '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="注册时间">{data?.registeredAt || '-'}</ProDescriptions.Item>
             <ProDescriptions.Item label="性别">{data?.gender || '未知'}</ProDescriptions.Item>
             <ProDescriptions.Item label="年龄">{data?.age ?? '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="邮箱">{data?.email || '-'}</ProDescriptions.Item>
             <ProDescriptions.Item label="生日">{data?.birthday || '-'}</ProDescriptions.Item>
             <ProDescriptions.Item label="平台">
               {(data?.centers || []).join('、') || '-'}
@@ -279,6 +317,7 @@ const CustomerViewPage: React.FC = () => {
                     小程序发券: { text: '小程序发券' },
                     发优惠券: { text: '发优惠券' },
                     企微发消息: { text: '企微发消息' },
+                    '企微发消息（二期）': { text: '企微发消息（二期）' },
                   },
                 },
                 {
@@ -453,8 +492,11 @@ const CustomerViewPage: React.FC = () => {
               rowKey="orderNo"
               request={async (params) => {
                 let list = [...(data?.orders || [])] as OrderRow[];
-                const store = String(params.storeFilter || '').trim();
-                if (store) list = list.filter((x) => x.store.includes(store));
+                if (params.platformFilter && params.platformFilter !== '不限') {
+                  list = list.filter(
+                    (x) => orderPlatform(x) === String(params.platformFilter),
+                  );
+                }
                 if (params.statusFilter && params.statusFilter !== '不限') {
                   list = list.filter((x) => x.status === params.statusFilter);
                 }
@@ -470,7 +512,17 @@ const CustomerViewPage: React.FC = () => {
                 return { data: list, success: true, total: list.length };
               }}
               columns={[
-                { title: '店铺', dataIndex: 'storeFilter', hideInTable: true },
+                {
+                  title: '平台',
+                  dataIndex: 'platformFilter',
+                  hideInTable: true,
+                  valueType: 'select',
+                  initialValue: '不限',
+                  valueEnum: {
+                    不限: { text: '不限' },
+                    ...Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
+                  },
+                },
                 {
                   title: '状态',
                   dataIndex: 'statusFilter',
@@ -484,8 +536,14 @@ const CustomerViewPage: React.FC = () => {
                     已取消: { text: '已取消' },
                   },
                 },
-                { title: '商品/订单号', dataIndex: 'productFilter', hideInTable: true },
-                { title: '订单号', dataIndex: 'orderNo', width: 140, search: false },
+                { title: '商品/主订单号', dataIndex: 'productFilter', hideInTable: true },
+                {
+                  title: '主订单号',
+                  dataIndex: 'orderNo',
+                  width: 200,
+                  search: false,
+                  ellipsis: true,
+                },
                 {
                   title: '商品',
                   dataIndex: 'productName',
@@ -493,7 +551,13 @@ const CustomerViewPage: React.FC = () => {
                   ellipsis: true,
                   width: 180,
                 },
-                { title: '店铺', dataIndex: 'store', hideInSearch: true, width: 120 },
+                {
+                  title: '平台',
+                  dataIndex: 'platform',
+                  hideInSearch: true,
+                  width: 120,
+                  render: (_, r) => orderPlatform(r) || '—',
+                },
                 {
                   title: '金额',
                   dataIndex: 'amount',
@@ -524,7 +588,7 @@ const CustomerViewPage: React.FC = () => {
                       '—'
                     ),
                 },
-                { title: '时间', dataIndex: 'time', hideInSearch: true, width: 170 },
+                { title: '下单时间', dataIndex: 'time', hideInSearch: true, width: 170 },
               ]}
             />
           )}

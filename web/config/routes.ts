@@ -1,5 +1,6 @@
 /**
- * 数字营销平台 · 菜单：首页 → 平台会员 → 数据打标 → 目标人群 → 营销管理 → 系统管理
+ * 数字营销平台 · 菜单：首页 → 平台会员 → 数据打标 → 营销管理 → 系统管理
+ * （目标人群已下线，圈人能力并入营销画布选人节点）
  */
 export default [
   {
@@ -17,8 +18,20 @@ export default [
     path: '/analytics',
     name: 'welcome',
     icon: 'home',
-    component: './Welcome',
     access: 'canWelcome',
+    hideChildrenInMenu: true,
+    routes: [
+      {
+        path: '/analytics',
+        component: './Welcome',
+      },
+      {
+        path: '/analytics/sms-send-detail',
+        name: 'sms-send-detail',
+        component: './analytics/sms-send-detail',
+        hideInMenu: true,
+      },
+    ],
   },
   /** 旧欢迎页路径兼容跳转 */
   { path: '/welcome', redirect: '/analytics' },
@@ -111,31 +124,11 @@ export default [
       { path: '/tag-center/tags', redirect: '/tag-center/list', hideInMenu: true },
     ],
   },
-  {
-    path: '/crowd',
-    name: 'crowd',
-    icon: 'usergroupAdd',
-    hideChildrenInMenu: true,
-    access: 'canCrowd',
-    routes: [
-      {
-        path: '/crowd',
-        component: './customer-asset/crowd/list',
-      },
-      {
-        path: '/crowd/create',
-        name: 'crowd-create',
-        component: './customer-asset/crowd/create',
-        hideInMenu: true,
-      },
-      {
-        path: '/crowd/detail/:id',
-        name: 'crowd-detail',
-        component: './customer-asset/crowd/detail',
-        hideInMenu: true,
-      },
-    ],
-  },
+  /** 目标人群已下线：旧链接统一回人群标签 */
+  { path: '/crowd', redirect: '/tag-center/list' },
+  { path: '/crowd/create', redirect: '/tag-center/create' },
+  { path: '/crowd/edit/:id', redirect: '/tag-center/list' },
+  { path: '/crowd/detail/:id', redirect: '/tag-center/list' },
   {
     path: '/crowd-marketing',
     name: 'crowd-marketing',
@@ -222,8 +215,14 @@ export default [
     routes: [
       {
         path: '/system',
-        redirect: '/system/users',
+        redirect: '/system/sms-templates',
         hideInMenu: true,
+      },
+      {
+        path: '/system/sms-templates',
+        name: 'sms-templates',
+        component: './system/sms-templates',
+        access: 'canSystemSmsTemplates',
       },
       {
         path: '/system/users',
@@ -238,10 +237,10 @@ export default [
         access: 'canSystemRoles',
       },
       {
-        path: '/system/org',
-        name: 'org',
-        component: './system/org',
-        access: 'canSystemOrg',
+        path: '/system/points-config',
+        name: 'points-config',
+        component: './system/points-config',
+        access: 'canSystemPointsConfig',
       },
       {
         path: '/system/menus',
@@ -313,16 +312,6 @@ export default [
             name: 'tagged-import',
             component: './customer-asset/tag/import',
           },
-          {
-            path: '/customer-asset/tag/wecom',
-            name: 'wecom-tag',
-            component: './customer-asset/tag/wecom',
-          },
-          {
-            path: '/customer-asset/tag/weimob',
-            name: 'weimob-tag',
-            component: './customer-asset/tag/weimob',
-          },
         ],
       },
       {
@@ -353,9 +342,10 @@ export default [
     ],
   },
   // 旧路径兼容
-  { path: '/customer-asset/crowd', redirect: '/crowd' },
-  { path: '/customer-asset/crowd/create', redirect: '/crowd/create' },
-  { path: '/customer-asset/crowd/custom', redirect: '/crowd' },
+  { path: '/customer-asset/crowd', redirect: '/tag-center/list' },
+  { path: '/customer-asset/crowd/create', redirect: '/tag-center/create' },
+  { path: '/customer-asset/crowd/custom', redirect: '/tag-center/list' },
+  { path: '/customer-asset/crowd/edit/:id', redirect: '/tag-center/list' },
   {
     path: '/account',
     hideInMenu: true,

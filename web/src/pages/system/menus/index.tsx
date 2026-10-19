@@ -11,6 +11,7 @@ import {
 import { request, useModel } from '@umijs/max';
 import { Button, Modal, Space, Switch, Tag, message } from 'antd';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listSearchProps } from '@/utils/listSearch';
 import type { MenuTreeNode } from '@/utils/systemAdminStore';
 import styles from './index.less';
@@ -258,7 +259,9 @@ const SystemMenusPage: React.FC = () => {
         <Space>
           <a onClick={() => openEdit(row)}>编辑</a>
           <a onClick={() => openCreate(row.key)}>新增子级</a>
-          <a onClick={() => remove(row)}>删除</a>
+          <a style={{ color: '#ff4d4f' }} onClick={() => remove(row)}>
+            删除
+          </a>
         </Space>
       ),
     },
@@ -268,6 +271,7 @@ const SystemMenusPage: React.FC = () => {
     <PageContainer title={false}>
       <div className={styles.menuTreeTable}>
         <ProTable<MenuRow>
+          headerTitle={<PageLogicTitle title="菜单管理" moduleId="system-menus" />}
           rowKey="key"
           search={listSearchProps}
           pagination={false}

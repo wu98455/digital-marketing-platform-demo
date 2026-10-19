@@ -12,17 +12,19 @@ import {
   Select,
   Space,
   Statistic,
+  Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import CenterTags from '@/components/CenterTags';
+import { MaskedPhone, MaskedPhoneScope } from '@/components/MaskedPhone';
 import { useTagCatalog } from '@/components/Tagging';
-import { mockOneId } from '@/utils/centers';
+import { CENTER_OPTIONS, mockOneId } from '@/utils/centers';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { pageHeader } from '@/utils/pageHeader';
-import { useAllowedCenters } from '@/utils/useAllowedCenters';
 
 type NodeStat = {
   id: string;
@@ -34,30 +36,49 @@ type NodeStat = {
   duration: string;
 };
 
+type ReachBucketSummary = {
+  entered?: number;
+  reachSuccess?: number;
+  reachFail?: number;
+  visitUsers?: number;
+  participateUsers?: number;
+  orderUsers?: number;
+  benefitIssued?: number;
+};
+
+/** 执行结果分桶：按触达名称 / 触达 ID（替代原「链路」） */
+type ReachBucket = {
+  id: string;
+  name: string;
+  summary: ReachBucketSummary;
+  nodes?: NodeStat[];
+};
+
 type ReachMember = {
   id: string;
   oneId: string;
   name: string;
+  phone?: string;
   phoneMasked: string;
-  centers: string[];
+  /** 平台 */
+  center?: string;
+  /** 触发状态：触达方式是否发送成功 */
   status: string;
   channel: string;
   /** 权益发放：未发放 / 已发放内容 */
   benefit: string;
-  /** 是否购买节点产出：已转换 / 转换失败 / —（漏斗用，明细表不再展示） */
-  convertStatus?: string;
+  /** 是否访问：短信链接是否点击（对齐打标·专题访问） */
   visited?: string;
-  addedCart?: string;
+  /** 是否参与：点击后页面有交互（对齐打标·是否参与） */
+  participated?: string;
+  /** 是否下单：活动时段内是否有订单（对齐打标·订单维） */
   ordered?: string;
+  /** 所属触达（有多个触达名称时） */
+  reachId?: string;
+  reachName?: string;
 };
 
-type DetailJumpPreset = 'all' | 'success' | 'fail' | 'convertOk' | 'convertFail';
-
-function rateText(success = 0, failed = 0) {
-  const total = success + failed;
-  if (!total) return '-';
-  return `${((success / total) * 100).toFixed(1)}%`;
-}
+type DetailJumpPreset = 'all' | 'success' | 'fail' | 'visited' | 'participated' | 'ordered';
 
 function isBenefitChannel(channel?: string) {
   return /发券|加积分|优惠券|权益/.test(channel || '');
@@ -68,15 +89,17 @@ function yesNoTag(v?: string) {
 }
 
 function downloadReachMembersCsv(filename: string, rows: ReachMember[]) {
+  const withReach = rows.some((r) => r.reachName);
   const header = [
     '人员 OneID',
     '姓名',
     '手机',
     '平台',
+    ...(withReach ? ['触达名称', '触达ID'] : []),
     '渠道',
-    '触达状态',
+    '触发状态',
     '是否访问',
-    '是否加购',
+    '是否参与',
     '是否下单',
   ];
   const lines = rows.map((r) =>
@@ -84,11 +107,12 @@ function downloadReachMembersCsv(filename: string, rows: ReachMember[]) {
       r.oneId,
       r.name,
       r.phoneMasked,
-      (r.centers || []).join('、'),
+      r.center || '',
+      ...(withReach ? [r.reachName || '', r.reachId || ''] : []),
       r.channel,
       r.status,
       r.visited || '否',
-      r.addedCart || '否',
+      r.participated || '否',
       r.ordered || '否',
     ]
       .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
@@ -113,7 +137,6 @@ const ActivityReportPage: React.FC = () => {
     : '/crowd-marketing/activity';
   const { initialState } = useModel('@@initialState');
   const { addTag, addGroup, getCatalog } = useTagCatalog();
-  const { options: centerOptions } = useAllowedCenters();
   const [data, setData] = useState<any>();
   const [loading, setLoading] = useState(false);
   const [members, setMembers] = useState<ReachMember[]>([]);
@@ -135,6 +158,8 @@ const ActivityReportPage: React.FC = () => {
   const detailFormRef = useRef<ProFormInstance>();
   /** 顶部「权益发放」下钻：按发券/加积分渠道筛明细（表单渠道仍显示「全部」） */
   const detailBenefitOnlyRef = useRef(false);
+  /** 有多个触达分桶时：all | reach.id */
+  const [reachTab, setReachTab] = useState<string>('all');
 
   const checkSecondaryTagName = (raw: string) => {
     const n = raw.trim();
@@ -156,63 +181,55 @@ const ActivityReportPage: React.FC = () => {
     request(url)
       .then((res) => {
         setData(res.data);
+        setReachTab('all');
         const entered = res.data?.summary?.entered ?? 8;
-        const centers = res.data?.centers?.length
-          ? res.data.centers
-          : ['山城工惠', '长寿工惠'];
-        const hasConvert =
-          !!res.data?.summary?.hasConvert ||
-          (res.data?.nodes || []).some(
-            (n: NodeStat) => n.nodeName === '是否购买' || n.nodeType === '判断',
-          );
+        const reachBuckets: ReachBucket[] =
+          res.data?.reachBuckets ||
+          res.data?.linkPaths ||
+          [];
         const hasBenefitNodes = (res.data?.nodes || []).some(
           (n: NodeStat) =>
             n.nodeType === '优惠' || /发券|加积分|权益/.test(n.nodeName || ''),
         );
-        const channels = hasConvert
-          ? ['短信', '小程序发券']
-          : hasBenefitNodes
-            ? ['短信', '小程序发券', '加积分']
-            : ['短信', '企微发消息'];
+        const channels = hasBenefitNodes
+          ? ['短信', '小程序发券', '加积分']
+          : ['短信', '企微发消息（二期）', '小程序发券'];
+        const centerPool = CENTER_OPTIONS.map((o) => o.value);
         const list: ReachMember[] = Array.from(
           { length: Math.min(Math.max(entered, 8), 20) },
           (_, i) => {
+            /** 触发状态：触达方式是否发送成功 */
             const status = i % 5 === 0 ? '失败' : '成功';
             const channel = channels[i % channels.length];
             let benefit = '未发放';
-            let convertStatus = '—';
-            if (hasConvert && status === '成功') {
-              // 约 28% 已购买=已转换；其余走未购买发券=转换失败
-              if (i % 7 === 0 || i % 7 === 3) {
-                convertStatus = '已转换';
-                benefit = '未发放';
-              } else {
-                convertStatus = '转换失败';
-                benefit = channel === '小程序发券' || i % 2 === 0 ? '中秋满减券' : '未发放';
-              }
-            } else if (status === '成功') {
+            if (status === '成功') {
               if (channel === '加积分') benefit = '100积分';
-              else if (channel === '小程序发券') benefit = '满减券';
-              else if (i % 3 === 0) benefit = '50积分';
+              else if (channel === '小程序发券') benefit = '中秋满减券';
+              else if (i % 4 === 0) benefit = '满减券';
             }
-            const ordered =
-              convertStatus === '已转换' || (status === '成功' && i % 5 === 1) ? '是' : '否';
+            /** 访问 ⊂ 触发成功；参与 ⊂ 访问；下单独立查订单时段（可与访问交叉） */
             const visited = status === '成功' && i % 3 !== 0 ? '是' : '否';
-            const addedCart =
-              ordered === '是' || (visited === '是' && i % 4 === 0) ? '是' : '否';
+            const participated =
+              visited === '是' && (i % 2 === 0 || i % 5 === 1) ? '是' : '否';
+            const ordered =
+              status === '成功' && (i % 7 === 0 || i % 7 === 3 || i % 5 === 1) ? '是' : '否';
+            const bucket =
+              reachBuckets.length > 0 ? reachBuckets[i % reachBuckets.length] : undefined;
             return {
               id: `m${i + 1}`,
               oneId: mockOneId(i + 1),
               name: ['张三', '李四', '王五', '赵六', '钱七', '孙八'][i % 6],
               phoneMasked: `138****${String(1000 + i).slice(-4)}`,
-              centers: [centers[i % centers.length] || centers[0]],
+              phone: `1380000${String(1000 + i).slice(-4)}`,
+              center: centerPool[i % centerPool.length],
               status,
               channel,
               benefit,
-              convertStatus: hasConvert ? convertStatus : undefined,
               visited,
-              addedCart,
+              participated,
               ordered,
+              reachId: bucket?.id,
+              reachName: bucket?.name,
             };
           },
         );
@@ -229,12 +246,11 @@ const ActivityReportPage: React.FC = () => {
     const next = {
       statusSearch:
         preset === 'success' ? '成功' : preset === 'fail' ? '失败' : '全部',
+      centerSearch: '全部',
       channelSearch: '全部',
-      visitedSearch: '全部',
-      addedCartSearch: '全部',
-      orderedSearch:
-        preset === 'convertOk' ? '是' : preset === 'convertFail' ? '否' : '全部',
-      centerSearch: undefined,
+      visitedSearch: preset === 'visited' ? '是' : '全部',
+      participatedSearch: preset === 'participated' ? '是' : '全部',
+      orderedSearch: preset === 'ordered' ? '是' : '全部',
       oneId: undefined,
       name: undefined,
       phone: undefined,
@@ -249,28 +265,23 @@ const ActivityReportPage: React.FC = () => {
     }
   }, [groupOptions, tagCategory]);
 
-  const nodeStats: NodeStat[] = data?.nodes || [];
-  const hasConvert = useMemo(
-    () =>
-      !!data?.summary?.hasConvert ||
-      nodeStats.some((n) => n.nodeName === '是否购买' || n.nodeType === '判断'),
-    [data?.summary?.hasConvert, nodeStats],
+  const reachBuckets: ReachBucket[] =
+    data?.reachBuckets || data?.linkPaths || [];
+  const hasReachBuckets = reachBuckets.length > 0;
+  const activeReach = useMemo(
+    () => (reachTab === 'all' ? null : reachBuckets.find((p) => p.id === reachTab) || null),
+    [reachTab, reachBuckets],
   );
+  const viewSummary = activeReach?.summary || data?.summary;
 
-  const convertRate = useMemo(() => {
-    return rateText(data?.summary?.convertSuccess ?? 0, data?.summary?.convertFail ?? 0);
-  }, [data]);
-
-  /** 漏斗：有是否购买时，触达成功 = 转换成功 + 转换失败 */
-  const funnelReachSuccess = useMemo(() => {
-    if (!hasConvert) return data?.summary?.reachSuccess ?? 0;
-    const summed = (data?.summary?.convertSuccess ?? 0) + (data?.summary?.convertFail ?? 0);
-    return summed > 0 ? summed : data?.summary?.reachSuccess ?? 0;
-  }, [hasConvert, data?.summary]);
+  const visibleMembers = useMemo(() => {
+    if (!hasReachBuckets || reachTab === 'all') return members;
+    return members.filter((m) => m.reachId === reachTab);
+  }, [members, hasReachBuckets, reachTab]);
 
   const memberColumns: ProColumns<ReachMember>[] = [
     {
-      title: '触达状态',
+      title: '触发状态',
       dataIndex: 'statusSearch',
       hideInTable: true,
       valueType: 'select',
@@ -283,6 +294,18 @@ const ActivityReportPage: React.FC = () => {
       order: 60,
     },
     {
+      title: '平台',
+      dataIndex: 'centerSearch',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        全部: { text: '全部' },
+        ...Object.fromEntries(CENTER_OPTIONS.map((o) => [o.value, { text: o.label }])),
+      },
+      initialValue: '全部',
+      order: 55,
+    },
+    {
       title: '渠道',
       dataIndex: 'channelSearch',
       hideInTable: true,
@@ -291,6 +314,7 @@ const ActivityReportPage: React.FC = () => {
         全部: { text: '全部' },
         短信: { text: '短信' },
         企微发消息: { text: '企微发消息' },
+        '企微发消息（二期）': { text: '企微发消息（二期）' },
         小程序发券: { text: '小程序发券' },
         加积分: { text: '加积分' },
       },
@@ -311,8 +335,8 @@ const ActivityReportPage: React.FC = () => {
       order: 48,
     },
     {
-      title: '是否加购',
-      dataIndex: 'addedCartSearch',
+      title: '是否参与',
+      dataIndex: 'participatedSearch',
       hideInTable: true,
       valueType: 'select',
       valueEnum: {
@@ -336,34 +360,54 @@ const ActivityReportPage: React.FC = () => {
       initialValue: '全部',
       order: 44,
     },
-    {
-      title: '平台',
-      dataIndex: 'centerSearch',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(
-        (data?.centers?.length ? data.centers : centerOptions.map((o) => o.value)).map(
-          (c: string) => [c, { text: c }],
-        ),
-      ),
-      order: 40,
-    },
     { title: '人员 OneID', dataIndex: 'oneId', hideInTable: true, order: 30 },
     { title: '手机号', dataIndex: 'phone', hideInTable: true, order: 20 },
     { title: '姓名', dataIndex: 'name', hideInTable: true, order: 10 },
     { title: '人员 OneID', dataIndex: 'oneId', search: false, width: 160 },
     { title: '姓名', dataIndex: 'name', search: false, width: 80 },
-    { title: '手机', dataIndex: 'phoneMasked', search: false, width: 120 },
+    { title: '手机', dataIndex: 'phoneMasked', search: false, width: 150,
+      render: (_, row) => (
+        <MaskedPhone rowKey={row.id} masked={row.phoneMasked} plain={row.phone} />
+      ),
+    },
     {
       title: '平台',
-      dataIndex: 'centers',
+      dataIndex: 'center',
       search: false,
-      width: 140,
-      render: (_, row) => <CenterTags centers={row.centers} />,
+      width: 110,
+      ellipsis: true,
+      render: (v: string) => v || '—',
     },
+    ...(hasReachBuckets
+      ? ([
+          {
+            title: '触达名称',
+            dataIndex: 'reachName',
+            search: false,
+            width: 140,
+            render: (_: string, row: ReachMember) => {
+              const name = row.reachName || '-';
+              const tip = row.reachId ? (
+                <span>
+                  触达名称：{name}
+                  <br />
+                  触达ID：{row.reachId}
+                </span>
+              ) : undefined;
+              return tip ? (
+                <Tooltip title={tip}>
+                  <Tag color="blue">{name}</Tag>
+                </Tooltip>
+              ) : (
+                <Tag color="blue">{name}</Tag>
+              );
+            },
+          },
+        ] as ProColumns<ReachMember>[])
+      : []),
     { title: '渠道', dataIndex: 'channel', search: false, width: 120 },
     {
-      title: '触达状态',
+      title: '触发状态',
       dataIndex: 'status',
       search: false,
       width: 90,
@@ -374,13 +418,15 @@ const ActivityReportPage: React.FC = () => {
       dataIndex: 'visited',
       search: false,
       width: 90,
+      tooltip: '短信链接是否点击（对齐打标规则·专题访问）',
       render: (v: string) => yesNoTag(v),
     },
     {
-      title: '是否加购',
-      dataIndex: 'addedCart',
+      title: '是否参与',
+      dataIndex: 'participated',
       search: false,
       width: 90,
+      tooltip: '点击链接后页面有交互（对齐打标规则·是否参与）',
       render: (v: string) => yesNoTag(v),
     },
     {
@@ -388,6 +434,7 @@ const ActivityReportPage: React.FC = () => {
       dataIndex: 'ordered',
       search: false,
       width: 90,
+      tooltip: '活动时段内是否有订单（对齐打标规则·订单维）',
       render: (v: string) => yesNoTag(v),
     },
   ];
@@ -430,16 +477,10 @@ const ActivityReportPage: React.FC = () => {
       message.error(err);
       return;
     }
-    const selected = members.filter((m) => selectedKeys.includes(m.id));
-    const inheritCenters = [
-      ...new Set(selected.flatMap((m) => m.centers || [])),
-    ];
     message.success(
       `已新建人群标签「${name}」（${selectedKeys.length} 人${
-        inheritCenters.length ? `，平台继承：${inheritCenters.join('、')}` : ''
-      }${tagRemark.trim() ? `；说明：${tagRemark.trim()}` : ''}，创建人 ${
-        initialState?.currentUser?.username || ''
-      }）`,
+        tagRemark.trim() ? `；说明：${tagRemark.trim()}` : ''
+      }，创建人 ${initialState?.currentUser?.username || ''}）`,
     );
     setTagOpen(false);
     history.push('/tag-center/list');
@@ -466,7 +507,7 @@ const ActivityReportPage: React.FC = () => {
     <PageContainer
       loading={loading}
       {...pageHeader({
-        title: '执行结果',
+        title: <PageLogicTitle title="执行结果" moduleId="activity-report" />,
         backTo: backPath,
         crumbs: fromExecRecord
           ? [
@@ -538,19 +579,59 @@ const ActivityReportPage: React.FC = () => {
                 ? '本页为该次活动执行记录的结果汇总。执行时段：'
                 : '本页为该营销活动的执行结果汇总。执行时段：'}
               {data?.startAt || '-'} ~ {data?.endAt || '-'}
-              {hasConvert
-                ? '。含「是否购买」节点：触达成功 = 转换成功 + 转换失败（漏斗）。'
-                : ''}
+              。监测：触发状态、是否访问、是否参与、是否下单
+              {hasReachBuckets ? '；可按触达名称切换查看。' : '。'}
             </Typography.Paragraph>
+            {hasReachBuckets ? (
+              <Tabs
+                activeKey={reachTab}
+                onChange={(key) => {
+                  setReachTab(key);
+                  setSelectedKeys([]);
+                  window.setTimeout(() => detailFormRef.current?.submit?.(), 0);
+                }}
+                style={{ marginBottom: 8 }}
+                items={[
+                  { key: 'all', label: '全部触达' },
+                  ...reachBuckets.map((p) => {
+                    const sameNameCount = reachBuckets.filter((x) => x.name === p.name).length;
+                    const sameNameIdx =
+                      sameNameCount > 1
+                        ? reachBuckets.filter((x) => x.name === p.name).findIndex((x) => x.id === p.id)
+                        : -1;
+                    const tabText =
+                      sameNameIdx >= 0 ? `${p.name} · ${sameNameIdx + 1}` : p.name;
+                    return {
+                      key: p.id,
+                      label: (
+                        <Tooltip
+                          title={
+                            p.id ? (
+                              <span>
+                                触达名称：{p.name}
+                                <br />
+                                触达ID：{p.id}
+                              </span>
+                            ) : undefined
+                          }
+                        >
+                          <span>{tabText}</span>
+                        </Tooltip>
+                      ),
+                    };
+                  }),
+                ]}
+              />
+            ) : null}
             <Row gutter={[16, 16]}>
-              <Col xs={12} md={8} lg={hasConvert ? 4 : 6}>
+              <Col xs={12} md={8} lg={4}>
                 <Statistic
                   title={
                     <a onClick={() => jumpToDetail('all')} style={{ color: '#1677ff' }}>
-                      选人人数
+                      {activeReach ? '进入触达' : '选人人数'}
                     </a>
                   }
-                  value={data?.summary?.entered ?? 0}
+                  value={viewSummary?.entered ?? 0}
                   valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
                   formatter={(v) => (
                     <a onClick={() => jumpToDetail('all')} style={{ color: 'inherit' }}>
@@ -559,14 +640,14 @@ const ActivityReportPage: React.FC = () => {
                   )}
                 />
               </Col>
-              <Col xs={12} md={8} lg={hasConvert ? 4 : 6}>
+              <Col xs={12} md={8} lg={4}>
                 <Statistic
                   title={
                     <a onClick={() => jumpToDetail('success')} style={{ color: '#1677ff' }}>
-                      触达成功
+                      触发成功
                     </a>
                   }
-                  value={funnelReachSuccess}
+                  value={viewSummary?.reachSuccess ?? 0}
                   valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
                   formatter={(v) => (
                     <a onClick={() => jumpToDetail('success')} style={{ color: 'inherit' }}>
@@ -575,14 +656,14 @@ const ActivityReportPage: React.FC = () => {
                   )}
                 />
               </Col>
-              <Col xs={12} md={8} lg={hasConvert ? 4 : 6}>
+              <Col xs={12} md={8} lg={4}>
                 <Statistic
                   title={
                     <a onClick={() => jumpToDetail('fail')} style={{ color: '#1677ff' }}>
-                      触达失败
+                      触发失败
                     </a>
                   }
-                  value={data?.summary?.reachFail ?? 0}
+                  value={viewSummary?.reachFail ?? 0}
                   valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
                   formatter={(v) => (
                     <a onClick={() => jumpToDetail('fail')} style={{ color: 'inherit' }}>
@@ -591,51 +672,61 @@ const ActivityReportPage: React.FC = () => {
                   )}
                 />
               </Col>
-              {hasConvert ? (
-                <>
-                  <Col xs={12} md={8} lg={4}>
-                    <Statistic
-                      title={
-                        <a onClick={() => jumpToDetail('convertOk')} style={{ color: '#1677ff' }}>
-                          转换成功
-                        </a>
-                      }
-                      value={data?.summary?.convertSuccess ?? 0}
-                      valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
-                      formatter={(v) => (
-                        <a onClick={() => jumpToDetail('convertOk')} style={{ color: 'inherit' }}>
-                          {v}
-                        </a>
-                      )}
-                    />
-                  </Col>
-                  <Col xs={12} md={8} lg={4}>
-                    <Statistic
-                      title={
-                        <a onClick={() => jumpToDetail('convertFail')} style={{ color: '#1677ff' }}>
-                          转换失败
-                        </a>
-                      }
-                      value={data?.summary?.convertFail ?? 0}
-                      valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
-                      formatter={(v) => (
-                        <a onClick={() => jumpToDetail('convertFail')} style={{ color: 'inherit' }}>
-                          {v}
-                        </a>
-                      )}
-                    />
-                  </Col>
-                  <Col xs={12} md={8} lg={4}>
-                    <Statistic title="转换成功率" value={convertRate} />
-                  </Col>
-                </>
-              ) : null}
+              <Col xs={12} md={8} lg={4}>
+                <Statistic
+                  title={
+                    <a onClick={() => jumpToDetail('visited')} style={{ color: '#1677ff' }}>
+                      访问人数
+                    </a>
+                  }
+                  value={viewSummary?.visitUsers ?? 0}
+                  valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
+                  formatter={(v) => (
+                    <a onClick={() => jumpToDetail('visited')} style={{ color: 'inherit' }}>
+                      {v}
+                    </a>
+                  )}
+                />
+              </Col>
+              <Col xs={12} md={8} lg={4}>
+                <Statistic
+                  title={
+                    <a onClick={() => jumpToDetail('participated')} style={{ color: '#1677ff' }}>
+                      参与人数
+                    </a>
+                  }
+                  value={viewSummary?.participateUsers ?? 0}
+                  valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
+                  formatter={(v) => (
+                    <a onClick={() => jumpToDetail('participated')} style={{ color: 'inherit' }}>
+                      {v}
+                    </a>
+                  )}
+                />
+              </Col>
+              <Col xs={12} md={8} lg={4}>
+                <Statistic
+                  title={
+                    <a onClick={() => jumpToDetail('ordered')} style={{ color: '#1677ff' }}>
+                      下单人数
+                    </a>
+                  }
+                  value={viewSummary?.orderUsers ?? 0}
+                  valueStyle={{ color: '#1677ff', cursor: 'pointer' }}
+                  formatter={(v) => (
+                    <a onClick={() => jumpToDetail('ordered')} style={{ color: 'inherit' }}>
+                      {v}
+                    </a>
+                  )}
+                />
+              </Col>
             </Row>
           </ProCard>
 
           <div ref={detailSectionRef} style={{ marginBottom: 16 }}>
+            <MaskedPhoneScope>
             <ProTable<ReachMember>
-              headerTitle="触达明细"
+              headerTitle="监测明细"
               rowKey="id"
               formRef={detailFormRef}
               search={listSearchProps}
@@ -674,7 +765,7 @@ const ActivityReportPage: React.FC = () => {
                 </Button>,
               ]}
               request={async (params) => {
-                let list = [...members];
+                let list = [...visibleMembers];
                 if (params.oneId) {
                   list = list.filter((x) => x.oneId.includes(String(params.oneId)));
                 }
@@ -687,6 +778,9 @@ const ActivityReportPage: React.FC = () => {
                 if (params.statusSearch && params.statusSearch !== '全部') {
                   list = list.filter((x) => x.status === params.statusSearch);
                 }
+                if (params.centerSearch && params.centerSearch !== '全部') {
+                  list = list.filter((x) => x.center === params.centerSearch);
+                }
                 if (params.channelSearch && params.channelSearch !== '全部') {
                   detailBenefitOnlyRef.current = false;
                   list = list.filter((x) => x.channel === params.channelSearch);
@@ -696,20 +790,18 @@ const ActivityReportPage: React.FC = () => {
                 if (params.visitedSearch && params.visitedSearch !== '全部') {
                   list = list.filter((x) => x.visited === params.visitedSearch);
                 }
-                if (params.addedCartSearch && params.addedCartSearch !== '全部') {
-                  list = list.filter((x) => x.addedCart === params.addedCartSearch);
+                if (params.participatedSearch && params.participatedSearch !== '全部') {
+                  list = list.filter((x) => x.participated === params.participatedSearch);
                 }
                 if (params.orderedSearch && params.orderedSearch !== '全部') {
                   list = list.filter((x) => x.ordered === params.orderedSearch);
                 }
-                if (params.centerSearch) {
-                  list = list.filter((x) => x.centers.includes(String(params.centerSearch)));
-                }
                 setFilteredMembers(list);
                 return { data: list, success: true, total: list.length };
               }}
-              params={{ membersLen: members.length }}
+              params={{ membersLen: members.length, reachTab }}
             />
+            </MaskedPhoneScope>
           </div>
         </>
       )}
@@ -777,8 +869,7 @@ const ActivityReportPage: React.FC = () => {
           </Form.Item>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
             将为已勾选的 {selectedKeys.length}{' '}
-            人新建人群标签；平台由所选人员自动继承，无需再选。标签将出现在「数据打标 ·
-            人群标签」列表。
+            人新建人群标签。标签将出现在「数据打标 · 人群标签」列表。
           </Typography.Paragraph>
         </Form>
       </Modal>

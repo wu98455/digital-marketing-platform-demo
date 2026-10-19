@@ -70,7 +70,7 @@ export const systemAdminHandlers = {
       name: String(body.name),
       password: String(body.password || '123456'),
       status: body.status === '停用' ? '停用' : '启用',
-      roleId: (body.roleId as RoleId) || 'marketer',
+      roleId: (body.roleId as RoleId) || 'customer_dept',
       approverIds: Array.isArray(body.approverIds) ? body.approverIds.map(String) : [],
       allowSelfApprove: !!body.allowSelfApprove,
     };
@@ -213,7 +213,7 @@ export const systemAdminHandlers = {
     const list = getRoles();
     const role = list.find((r) => r.id === id);
     if (!role) return { success: false, errorMessage: '角色不存在' };
-    if (['admin', 'tagger', 'marketer'].includes(String(id))) {
+    if (['admin', 'customer_dept', 'ops_dept', 'college'].includes(String(id))) {
       return { success: false, errorMessage: '内置角色不可删除，可复制后调整' };
     }
     const used = countUsersByRole(id);

@@ -4,7 +4,10 @@ import { history, request, useParams } from '@umijs/max';
 import { Button, Modal, Space, Tag, message } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import CenterTags from '@/components/CenterTags';
+import { MaskedPhone, MaskedPhoneScope } from '@/components/MaskedPhone';
 import { colorForGroup, useTagCatalog } from '@/components/Tagging';
+import { CUSTOMER_TAG_DESCRIPTIONS } from '@/components/Tagging/catalogs';
+import { MARKETING_CENTERS } from '@/utils/centers';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import { pageHeader } from '@/utils/pageHeader';
 
@@ -12,16 +15,16 @@ type TagMember = {
   id: string;
   oneId: string;
   name: string;
+  phone?: string;
   phoneMasked: string;
   centers: string[];
-  source: string;
   taggedAt: string;
 };
 
 function downloadTagMembersCsv(filename: string, rows: TagMember[]) {
-  const header = ['人员 OneID', '姓名', '手机', '平台', '来源', '打标时间'];
+  const header = ['人员 OneID', '姓名', '手机', '平台', '打标时间'];
   const lines = rows.map((r) =>
-    [r.oneId, r.name, r.phoneMasked, (r.centers || []).join('、'), r.source || '', r.taggedAt || '']
+    [r.oneId, r.name, r.phoneMasked, (r.centers || []).join('、'), r.taggedAt || '']
       .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
       .join(','),
   );
@@ -48,6 +51,9 @@ const TagDetailPage: React.FC = () => {
     updatedAt?: string;
     centers?: string[];
     ruleId?: string;
+    /** 标签级来源：规则打标 | 活动二次打标 */
+    source?: string;
+    description?: string;
   }>({});
   const [members, setMembers] = useState<TagMember[]>([]);
   const [loading, setLoading] = useState(false);
@@ -62,6 +68,8 @@ const TagDetailPage: React.FC = () => {
         updatedAt?: string;
         centers?: string[];
         ruleId?: string;
+        source?: string;
+        description?: string;
         members: TagMember[];
       };
     }>('/api/tag-center/person-tags/detail', {
@@ -75,6 +83,8 @@ const TagDetailPage: React.FC = () => {
           updatedAt: res.data?.updatedAt,
           centers: res.data?.centers,
           ruleId: res.data?.ruleId,
+          source: res.data?.source,
+          description: res.data?.description,
         });
         setMembers(res.data?.members || []);
       })
@@ -121,7 +131,7 @@ const TagDetailPage: React.FC = () => {
         hideInTable: true,
         valueType: 'select',
         valueEnum: Object.fromEntries(
-          (meta.centers || ['长寿工惠', '山城工惠', '国企优品', '文旅惠']).map((c) => [
+          (meta.centers?.length ? meta.centers : [...MARKETING_CENTERS]).map((c) => [
             c,
             { text: c },
           ]),
@@ -129,7 +139,11 @@ const TagDetailPage: React.FC = () => {
       },
       { title: '人员 OneID', dataIndex: 'oneId', search: false, width: 160 },
       { title: '姓名', dataIndex: 'name', search: false, width: 90 },
-      { title: '手机', dataIndex: 'phoneMasked', search: false, width: 120 },
+      { title: '手机', dataIndex: 'phoneMasked', search: false, width: 150,
+        render: (_, row) => (
+          <MaskedPhone rowKey={row.id} masked={row.phoneMasked} plain={row.phone} />
+        ),
+      },
       {
         title: '平台',
         dataIndex: 'centers',
@@ -137,11 +151,14 @@ const TagDetailPage: React.FC = () => {
         width: 180,
         render: (_, row) => <CenterTags centers={row.centers} />,
       },
-      { title: '来源', dataIndex: 'source', search: false, width: 120, ellipsis: true },
       { title: '打标时间', dataIndex: 'taggedAt', search: false, width: 170 },
     ],
     [meta.centers],
   );
+
+  /** 与列表一致：规则描述优先，否则走目录兜底文案 */
+  const descriptionText =
+    meta.description || CUSTOMER_TAG_DESCRIPTIONS[`${group}::${tag}`] || '—';
 
   return (
     <PageContainer
@@ -200,7 +217,10 @@ const TagDetailPage: React.FC = () => {
             <Tag color={colorForGroup(group, catalog)}>{tag}</Tag>
           </ProDescriptions.Item>
           <ProDescriptions.Item label="分类">{group}</ProDescriptions.Item>
-          <ProDescriptions.Item label="覆盖人数">{meta.count ?? members.length}</ProDescriptions.Item>
+          <ProDescriptions.Item label="覆盖人数">
+            {meta.count ?? members.length}
+          </ProDescriptions.Item>
+          <ProDescriptions.Item label="描述">{descriptionText}</ProDescriptions.Item>
           <ProDescriptions.Item label="平台">
             <CenterTags centers={meta.centers || []} />
           </ProDescriptions.Item>
@@ -209,9 +229,13 @@ const TagDetailPage: React.FC = () => {
           <ProDescriptions.Item label="更新时间">
             {meta.updatedAt || meta.createdAt || '—'}
           </ProDescriptions.Item>
+          <ProDescriptions.Item label="来源">
+            {meta.source || (meta.ruleId ? '规则打标' : '活动二次打标')}
+          </ProDescriptions.Item>
         </ProDescriptions>
       </ProCard>
 
+      <MaskedPhoneScope>
       <ProTable<TagMember>
         headerTitle="标签人群列表"
         rowKey="id"
@@ -238,6 +262,7 @@ const TagDetailPage: React.FC = () => {
         }}
         params={{ membersLen: members.length }}
       />
+      </MaskedPhoneScope>
     </PageContainer>
   );
 };

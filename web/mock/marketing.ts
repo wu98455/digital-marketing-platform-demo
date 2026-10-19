@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { appendAudit, validateActivityApprover } from '../src/utils/systemAdminStore';
+import { resolveSmsLibraryEntry } from '../src/utils/smsTemplateStore';
 
 function pageSlice<T>(list: T[], current = 1, pageSize = 10) {
   const c = Number(current) || 1;
@@ -32,6 +33,9 @@ type ActivityRow = {
   canEdit: boolean;
   canDelete: boolean;
   pinned: boolean;
+  nodes?: { id: string; name: string; type: string; config?: string; x?: number; y?: number }[];
+  edges?: { id: string; source: string; target: string; sourceSide?: string; targetSide?: string }[];
+  templateId?: string;
 };
 
 /** 中秋团圆礼遇触达（ACT202603）及置顶副本（ACT202600 / 中秋团圆礼遇触达-1） */
@@ -52,6 +56,12 @@ function isSilentWake8(item?: { id?: string; name?: string } | null) {
   return item.id === 'ACT202607' || item.name === '沉默大会员唤醒';
 }
 
+/** 生日祝福：开始 → 选人(生日祝福标签) → 发短信(生日关怀模板) → 结束 */
+function isBirthdayBlessing(item?: { id?: string; name?: string } | null) {
+  if (!item) return false;
+  return item.id === 'ACT202620' || item.name === '生日祝福';
+}
+
 const FESTIVAL_SMS_A =
   '【文旅惠】中秋快乐！团圆月饼礼盒限时满减，精选中秋伴手礼打开小程序立即选购。拒收请回复 R';
 const FESTIVAL_SMS_B =
@@ -69,8 +79,15 @@ function festivalCare4DesignNodes() {
       id: 'n2',
       name: '选人',
       type: '人群',
-      config: '目标人群：中秋意向客',
-      meta: { audienceSource: 'crowd', crowdName: '中秋意向客' },
+      config: '人群标签：中秋意向',
+      meta: {
+        audienceSource: 'tag',
+        tagKeys: '行为类::中秋意向',
+        tagKey: '行为类::中秋意向',
+        tagGroup: '行为类',
+        tagName: '人群标签：中秋意向',
+        audienceCenters: '长寿工惠,山城工惠',
+      },
       x: 260,
       y: pickY,
     },
@@ -90,13 +107,8 @@ function festivalCare4DesignNodes() {
       config: FESTIVAL_SMS_A,
       meta: {
         smsChannel: 'normal',
-        smsFreqMode: 'slot',
-        smsFreqStart: '09:00',
-        smsFreqEnd: '21:00',
-        smsFreqAt: '10:00',
         smsTemplateKey: 'A',
         smsContent: FESTIVAL_SMS_A,
-        smsPublishAt: '2026-09-15 10:00:00',
       },
       x: 640,
       y: rowA,
@@ -154,13 +166,8 @@ function festivalCare4DesignNodes() {
       config: FESTIVAL_SMS_B,
       meta: {
         smsChannel: 'normal',
-        smsFreqMode: 'slot',
-        smsFreqStart: '09:00',
-        smsFreqEnd: '21:00',
-        smsFreqAt: '10:00',
         smsTemplateKey: 'B',
         smsContent: FESTIVAL_SMS_B,
-        smsPublishAt: '2026-09-15 10:00:00',
       },
       x: 640,
       y: rowB,
@@ -249,9 +256,79 @@ function silentWake8DesignNodes() {
   ];
 }
 
-function resolveDesignNodes(item?: { id?: string; name?: string } | null) {
+function birthdayBlessingDesignNodes() {
+  const sms = resolveSmsLibraryEntry('C');
+  const smsContent =
+    sms?.content ||
+    '【文旅惠】生日快乐！专属生日礼遇已到账，酒店连住立减券限本月使用，详情见小程序「我的卡券」。拒收请回复 R';
+  return [
+    {
+      id: 'n1',
+      name: '开始',
+      type: '开始',
+      config: '周期性 · 每1天 · 10:00',
+      meta: {
+        execMode: 'periodic',
+        periodType: 'day',
+        dayEvery: '1',
+        periodExecAt: '10:00',
+      },
+      x: 80,
+      y: 160,
+    },
+    {
+      id: 'n2',
+      name: '选人',
+      type: '人群',
+      config: '人群标签：生日祝福',
+      meta: {
+        audienceSource: 'tag',
+        tagKeys: '关怀类::生日祝福',
+        tagKey: '关怀类::生日祝福',
+        tagGroup: '关怀类',
+        tagName: '人群标签：生日祝福',
+        audienceCenters: '长寿工惠,山城工惠',
+      },
+      x: 280,
+      y: 150,
+    },
+    {
+      id: 'n3',
+      name: '发短信',
+      type: '触达',
+      config: smsContent,
+      meta: {
+        smsChannel: 'normal',
+        smsTemplateKey: 'C',
+        smsContent,
+      },
+      x: 500,
+      y: 150,
+    },
+    {
+      id: 'n4',
+      name: '结束',
+      type: '结束',
+      config: '完成',
+      x: 720,
+      y: 150,
+    },
+  ];
+}
+
+function birthdayBlessingDesignEdges() {
+  return [
+    { id: 'e-bb-1', source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+    { id: 'e-bb-2', source: 'n2', target: 'n3', sourceSide: 'right', targetSide: 'left' },
+    { id: 'e-bb-3', source: 'n3', target: 'n4', sourceSide: 'right', targetSide: 'left' },
+  ];
+}
+
+function resolveDesignNodes(item?: { id?: string; name?: string; nodes?: any[] } | null) {
+  if (item?.nodes?.length) return item.nodes;
   if (isFestivalCare4(item)) return festivalCare4DesignNodes();
   if (isSilentWake8(item)) return silentWake8DesignNodes();
+  if (isBirthdayBlessing(item)) return birthdayBlessingDesignNodes();
   return [
     { id: 'n1', name: '开始', type: '开始', config: '活动触发' },
     { id: 'n2', name: '人群圈选', type: '人群', config: '静态人群 · 高价值客户' },
@@ -261,9 +338,20 @@ function resolveDesignNodes(item?: { id?: string; name?: string } | null) {
   ];
 }
 
-function resolveDesignEdges(item?: { id?: string; name?: string } | null) {
+function resolveDesignEdges(item?: { id?: string; name?: string; edges?: any[] } | null) {
+  // 已保存的空连线 [] 须原样保留，不能当成「未配置」再套默认串线
+  if (Array.isArray(item?.edges)) return item.edges;
   if (isFestivalCare4(item)) return festivalCare4DesignEdges();
+  if (isBirthdayBlessing(item)) return birthdayBlessingDesignEdges();
   return null;
+}
+
+function blankDesignNodes() {
+  return [{ id: 'n1', name: '开始', type: '开始', config: '活动触发', x: 120, y: 160 }];
+}
+
+function blankDesignEdges() {
+  return [];
 }
 
 function festivalCare4ReportNodes() {
@@ -382,9 +470,49 @@ function silentWake8ReportSummary() {
   };
 }
 
+function birthdayBlessingReportNodes() {
+  const entered = 2800;
+  const smsOk = Math.floor(entered * 0.95);
+  return [
+    { id: '1', nodeName: '开始', nodeType: '开始', entered: 0, success: 0, failed: 0, duration: '-' },
+    { id: '2', nodeName: '选人', nodeType: '人群', entered, success: entered, failed: 0, duration: '20s' },
+    {
+      id: '3',
+      nodeName: '发短信',
+      nodeType: '触达',
+      entered,
+      success: smsOk,
+      failed: entered - smsOk,
+      duration: '1m',
+    },
+    {
+      id: '4',
+      nodeName: '结束',
+      nodeType: '结束',
+      entered: smsOk,
+      success: smsOk,
+      failed: 0,
+      duration: '1s',
+    },
+  ];
+}
+
+function birthdayBlessingReportSummary() {
+  const nodes = birthdayBlessingReportNodes();
+  const sms = nodes.find((n) => n.nodeName === '发短信')!;
+  return {
+    entered: 2800,
+    reachSuccess: sms.success,
+    reachFail: sms.failed,
+    benefitIssued: 0,
+    hasConvert: false,
+  };
+}
+
 function resolveReportNodes(item?: { id?: string; name?: string } | null) {
   if (isFestivalCare4(item)) return festivalCare4ReportNodes();
   if (isSilentWake8(item)) return silentWake8ReportNodes();
+  if (isBirthdayBlessing(item)) return birthdayBlessingReportNodes();
   return [
     { id: '1', nodeName: '开始', nodeType: '开始', entered: 0, success: 0, failed: 0, duration: '-' },
     { id: '2', nodeName: '人群圈选', nodeType: '人群', entered: 12840, success: 12840, failed: 0, duration: '45s' },
@@ -447,6 +575,23 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
   if (pinnedAct) {
     pinnedAct.name = '中秋团圆礼遇触达-1';
   }
+  if (!activities.some((a) => a.id === 'ACT202620' || a.name === '生日祝福')) {
+    activities.unshift({
+      id: 'ACT202620',
+      name: '生日祝福',
+      status: '进行中',
+      catalog: '文旅营销',
+      creator: 'customer',
+      createdAt: '2026-09-20 09:30:00',
+      executedAt: '2026-09-20 10:00:00',
+      periodic: true,
+      mine: false,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: false,
+      pinned: false,
+    });
+  }
   /** 已结束活动必须有执行时间 */
   activities.forEach((a) => {
     if (a.status === '已结束' && !a.executedAt) {
@@ -455,17 +600,30 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
   });
 })();
 
-let localTemplates = Array.from({ length: 10 }).map((_, i) => ({
-  id: `TPL${100 + i}`,
-  name: ['亲子乐园欢迎流程', '游轮复购激励', '会员生日关怀', '沉默会员召回'][i % 4],
-  catalog: ['文旅营销', '业务目录', '未分类'][i % 3],
-  target: ['全渠道会员', '店铺会员', '潜客'][i % 3],
-  category: ['召回', '促活', '关怀'][i % 3],
-  creator: ['demo', 'WangSiyi'][i % 2],
-  createdAt: `2026-0${(i % 5) + 1}-15 14:00:00`,
-  mine: i % 2 === 0,
-  periodic: i % 3 === 0,
-}));
+let localTemplates = [
+  {
+    id: 'TPL_BIRTHDAY',
+    name: '生日祝福',
+    catalog: '文旅营销',
+    target: '全渠道会员',
+    category: '关怀',
+    creator: 'customer',
+    createdAt: '2026-09-20 09:00:00',
+    mine: true,
+    periodic: true,
+  },
+  ...Array.from({ length: 10 }).map((_, i) => ({
+    id: `TPL${100 + i}`,
+    name: ['亲子乐园欢迎流程', '游轮复购激励', '会员生日关怀', '沉默会员召回'][i % 4],
+    catalog: ['文旅营销', '业务目录', '未分类'][i % 3],
+    target: ['全渠道会员', '店铺会员', '潜客'][i % 3],
+    category: ['召回', '促活', '关怀'][i % 3],
+    creator: ['demo', 'WangSiyi'][i % 2],
+    createdAt: `2026-0${(i % 5) + 1}-15 14:00:00`,
+    mine: i % 2 === 0,
+    periodic: i % 3 === 0,
+  })),
+];
 
 /** 一行 = 一场活动的一次执行 */
 const activityExecRecords = Array.from({ length: 20 }).map((_, i) => {
@@ -551,17 +709,44 @@ export default {
     };
     if (createdAtRange) list = list.filter((x) => inRange(x.createdAt, createdAtRange));
     if (executedAtRange) list = list.filter((x) => inRange(x.executedAt, executedAtRange));
+    list.sort((a, b) => {
+      const pin = Number(!!b.pinned) - Number(!!a.pinned);
+      if (pin) return pin;
+      const ka = a.executedAt || a.createdAt || '';
+      const kb = b.executedAt || b.createdAt || '';
+      return String(kb).localeCompare(String(ka));
+    });
     res.json(pageSlice(list, current, pageSize));
   },
   'POST /api/crowd-marketing/activities': (req: Request, res: Response) => {
     const body = (req.body || {}) as Record<string, any>;
     const creator = String(body.currentUser || body.creator || 'demo');
-    const approver = String(body.approver || '');
+    let approver = String(body.approver || body.approverId || '').trim();
+    approver = approver.replace(/（自己）$/u, '').replace(/\(自己\)$/u, '');
     const err = validateActivityApprover(creator, approver);
     if (err) {
       fail(res, err);
       return;
     }
+    const templateId = String(body.template || 'blank').trim() || 'blank';
+    const isBirthdayTpl = templateId === 'TPL_BIRTHDAY';
+    const design = isBirthdayTpl
+      ? { nodes: birthdayBlessingDesignNodes(), edges: birthdayBlessingDesignEdges() }
+      : !templateId || templateId === 'blank'
+        ? { nodes: blankDesignNodes(), edges: blankDesignEdges() }
+        : {
+            nodes: [
+              { id: 'n1', name: '开始', type: '开始', config: '活动触发', x: 120, y: 160 },
+              { id: 'n2', name: '选人', type: '人群', config: '请选择目标人群', x: 320, y: 160 },
+              { id: 'n3', name: '发短信', type: '触达', config: '请配置短信', x: 520, y: 160 },
+              { id: 'n4', name: '结束', type: '结束', config: '完成', x: 720, y: 160 },
+            ],
+            edges: [
+              { id: 'e1', source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+              { id: 'e2', source: 'n2', target: 'n3', sourceSide: 'right', targetSide: 'left' },
+              { id: 'e3', source: 'n3', target: 'n4', sourceSide: 'right', targetSide: 'left' },
+            ],
+          };
     const item: ActivityRow = {
       id: `ACT${Date.now() % 1000000}`,
       name: body.name || '未命名活动',
@@ -575,10 +760,29 @@ export default {
       canEdit: true,
       canDelete: true,
       pinned: false,
+      templateId,
+      nodes: design.nodes,
+      edges: design.edges,
     };
     activities = [item, ...activities];
     appendAudit(creator, '创建活动', item.name);
     res.json({ success: true, data: item });
+  },
+  'POST /api/crowd-marketing/activities/:id/pin': (req: Request, res: Response) => {
+    const item = findActivity(req.params.id);
+    if (!item) {
+      fail(res, '活动不存在');
+      return;
+    }
+    const pinned = !item.pinned;
+    if (pinned) {
+      activities = activities.map((a) =>
+        a.id === item.id ? { ...a, pinned: true } : { ...a, pinned: false },
+      );
+    } else {
+      patchActivity(item.id, { pinned: false });
+    }
+    res.json({ success: true, data: findActivity(item.id) });
   },
   'GET /api/crowd-marketing/activities/:id': (req: Request, res: Response) => {
     const item = findActivity(req.params.id) || activities[0];
@@ -730,6 +934,8 @@ export default {
           ? silentWake8ReportSummary()
           : isFestivalCare4(item)
             ? festivalCare4ReportSummary()
+            : isBirthdayBlessing(item)
+              ? birthdayBlessingReportSummary()
             : {
                 entered: 12840,
                 reachSuccess: 10211,
@@ -780,16 +986,20 @@ export default {
   },
   'GET /api/crowd-marketing/templates/local/:id': (req: Request, res: Response) => {
     const item = localTemplates.find((t) => t.id === req.params.id) || localTemplates[0];
+    const isBirthdayTpl = item?.id === 'TPL_BIRTHDAY' || item?.name === '生日祝福';
     res.json({
       success: true,
       data: {
         ...item,
-        nodes: [
-          { id: 'n1', name: '开始', type: '开始' },
-          { id: 'n2', name: '人群', type: '人群' },
-          { id: 'n3', name: '触达', type: '触达' },
-          { id: 'n4', name: '结束', type: '结束' },
-        ],
+        nodes: isBirthdayTpl
+          ? birthdayBlessingDesignNodes()
+          : [
+              { id: 'n1', name: '开始', type: '开始' },
+              { id: 'n2', name: '人群', type: '人群' },
+              { id: 'n3', name: '触达', type: '触达' },
+              { id: 'n4', name: '结束', type: '结束' },
+            ],
+        edges: isBirthdayTpl ? birthdayBlessingDesignEdges() : undefined,
       },
     });
   },

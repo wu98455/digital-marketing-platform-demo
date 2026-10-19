@@ -8,10 +8,21 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import { request, useModel } from '@umijs/max';
-import { Button, Modal, Space, Tag, message } from 'antd';
+import { QuestionCircleOutlined } from '@ant-design/icons';
+import { Button, Modal, Space, Tag, Tooltip, message } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import type { SystemUser } from '@/utils/systemAdminStore';
+
+const APPROVER_TIP = (
+  <div style={{ maxWidth: 280 }}>
+    <div>创建/提交以下事项时，只能从这份名单中选择审批人：</div>
+    <div style={{ marginTop: 6 }}>· 营销活动</div>
+    <div>· 短信模板</div>
+    <div>· 短信签名</div>
+  </div>
+);
 
 const SystemUsersPage: React.FC = () => {
   const actionRef = useRef<ActionType | null>(null);
@@ -105,7 +116,7 @@ const SystemUsersPage: React.FC = () => {
         ),
       },
       {
-        title: '我的活动审批人',
+        title: '审批人',
         dataIndex: 'approverIds',
         search: false,
         ellipsis: true,
@@ -156,6 +167,7 @@ const SystemUsersPage: React.FC = () => {
           </a>,
           <a
             key="del"
+            style={{ color: '#ff4d4f' }}
             onClick={() => {
               Modal.confirm({
                 title: `删除用户「${row.username}」？`,
@@ -188,6 +200,7 @@ const SystemUsersPage: React.FC = () => {
   return (
     <PageContainer title={false}>
       <ProTable<SystemUser>
+        headerTitle={<PageLogicTitle title="用户管理" moduleId="system-users" />}
         rowKey="id"
         actionRef={actionRef}
         columns={columns}
@@ -233,7 +246,7 @@ const SystemUsersPage: React.FC = () => {
               }
             : {
                 status: '启用',
-                roleId: 'marketer',
+                roleId: 'customer_dept',
                 allowSelfApprove: false,
                 approverIds: [],
                 password: '123456',
@@ -292,11 +305,19 @@ const SystemUsersPage: React.FC = () => {
         />
         <ProFormSelect
           name="approverIds"
-          label="我的活动审批人"
+          label={
+            <Space size={4}>
+              <span>审批人</span>
+              <Tooltip title={APPROVER_TIP} placement="topLeft">
+                <QuestionCircleOutlined
+                  style={{ color: 'rgba(0,0,0,0.45)', cursor: 'help' }}
+                />
+              </Tooltip>
+            </Space>
+          }
           mode="multiple"
           options={userOptions.filter((o) => !editing || o.value !== editing.username)}
-          placeholder="多选：谁可以审批该账号创建的活动"
-          extra="创建/提交营销活动时，只能从这份名单中选择审批人"
+          placeholder="多选：谁可以审批该账号提交的待审事项"
         />
         <ProFormSwitch
           name="allowSelfApprove"
@@ -306,7 +327,7 @@ const SystemUsersPage: React.FC = () => {
         <Space style={{ marginBottom: 12 }}>
           <Tag color="blue">演示提示</Tag>
           <span style={{ color: 'rgba(0,0,0,0.45)' }}>
-            三角色账号：demo / tagger / marketer，密码均为 123456
+            演示账号：demo / admin / customer / ops / college，密码均为 123456（customer 可查看脱敏数据）
           </span>
         </Space>
       </ModalForm>

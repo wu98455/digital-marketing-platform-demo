@@ -4,6 +4,7 @@ import { history, request, useLocation } from '@umijs/max';
 import { Cascader } from 'antd';
 import React, { useMemo, useRef, useState } from 'react';
 import CenterTags from '@/components/CenterTags';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import TitleWithTip from '@/components/TitleWithTip';
 import {
   TagChips,
@@ -22,6 +23,7 @@ export type CustomerItem = {
   oneId?: string;
   name?: string;
   age?: number;
+  phone?: string;
   phoneMasked: string;
   memberPhone?: string;
   email?: string;
@@ -78,8 +80,8 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
     location.pathname.startsWith('/tag-center/customer');
   const resolvedTitle = headerTitle || (isPlatformMembers ? '平台会员' : '会员标签');
   const titleTip = isPlatformMembers
-    ? '按账号平台数据权限展示对应平台的全量会员；命中标签只读，来自人群标签规则。'
-    : '人员标签由人群标签规则命中产生，本页仅查看，不可手动打标。';
+    ? '按账号平台权限展示对应平台会员；标签只读，由人群标签规则命中产生。'
+    : '标签由人群标签规则命中产生，本页只读，不可手动打标。';
   const { getCatalog } = useTagCatalog();
   const catalog = getCatalog('customer');
   const actionRef = useRef<ActionType | null>(null);
@@ -111,7 +113,7 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
   );
 
   const columns: ProColumns<CustomerItem>[] = [
-    // —— 筛选顺序：手机号 → OneID → 标签 → 用户类型 → 平台 → 姓名 → 性别 → 年龄 → 地区 ——
+    // —— 筛选顺序：手机号 → OneID → 标签 → 平台 → 姓名 → 性别 → 年龄 → 地区 ——
     {
       title: '手机号',
       dataIndex: 'phone',
@@ -143,21 +145,6 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
         options: tagCascadeOptions,
         showCheckedStrategy: Cascader.SHOW_CHILD,
         popupClassName: 'platform-members-tag-cascader-popup',
-      },
-    },
-    {
-      title: '用户类型',
-      dataIndex: 'userTypeSearch',
-      hideInTable: true,
-      valueType: 'select',
-      order: 6,
-      fieldProps: {
-        allowClear: true,
-        options: [
-          { label: '会员', value: '会员' },
-          { label: '非会员', value: '非会员' },
-        ],
-        placeholder: '请选择',
       },
     },
     {
@@ -249,14 +236,8 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
       title: '手机号',
       dataIndex: 'phoneMasked',
       search: false,
-      width: 120,
-    },
-    {
-      title: '用户类型',
-      dataIndex: 'userType',
-      search: false,
-      width: 88,
-      render: (v) => v || '--',
+      width: 150,
+      render: (_, row) => row.phoneMasked || '--',
     },
     {
       title: '性别',
@@ -316,13 +297,19 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
         .platform-members-tag-cascader-popup .ant-cascader-menu-item {
           white-space: nowrap;
         }
-      `}</style>
+      `}      </style>
       <ProTable<CustomerItem>
-        headerTitle={<TitleWithTip title={resolvedTitle} tip={titleTip} />}
+        headerTitle={
+          isPlatformMembers ? (
+            <PageLogicTitle title={resolvedTitle} tip={titleTip} moduleId="platform-members" />
+          ) : (
+            <TitleWithTip title={resolvedTitle} tip={titleTip} />
+          )
+        }
         actionRef={actionRef}
         rowKey="id"
         columns={columns}
-        search={{ ...listSearchProps, defaultColsNumber: 9 }}
+        search={{ ...listSearchProps, defaultColsNumber: 8 }}
         scroll={{ x: 1200 }}
         pagination={{
           ...listPagination,
@@ -348,7 +335,6 @@ const CustomerTaggingList: React.FC<Props> = ({ headerTitle }) => {
               phone: params.phone,
               oneId: params.oneIdSearch,
               center: params.centerSearch,
-              userType: params.userTypeSearch,
               gender: params.genderSearch,
               ageMin: params.ageMin,
               ageMax: params.ageMax,

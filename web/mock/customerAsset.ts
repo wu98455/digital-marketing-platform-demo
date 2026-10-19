@@ -99,6 +99,7 @@ export let crowds = [
   {
     id: '241075',
     name: '国企优品高价值客户',
+    description: '国企优品高客单与复购会员，用于会员日投放与专属礼遇触达',
     count: 12840,
     type: '静态人群',
     creator: 'JiangYajuan',
@@ -109,10 +110,12 @@ export let crowds = [
     catalog: '文旅人群',
     canDelete: false,
     canCopy: false,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
   {
     id: '241076',
     name: '近7天浏览金刀峡门票',
+    description: '近7天浏览金刀峡门票详情页的意向客，适合短链路转化短信',
     count: 3260,
     type: '临时人群',
     creator: 'demo',
@@ -123,10 +126,12 @@ export let crowds = [
     catalog: '文旅人群',
     canDelete: true,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
   {
     id: '241077',
     name: '金刀峡购后关怀',
+    description: '金刀峡购后关怀客群：已核销游客，推送周边玩法与二次到访券',
     count: 890,
     type: '条件人群',
     creator: 'WangSiyi',
@@ -137,10 +142,12 @@ export let crowds = [
     catalog: '业务目录',
     canDelete: true,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
   {
     id: '237295',
     name: '亲子乐园年卡意向客',
+    description: '亲子乐园年卡意向：近30天多次浏览年卡/亲子套餐未下单',
     count: 5621,
     type: '条件人群',
     creator: 'WangSiyi',
@@ -151,10 +158,12 @@ export let crowds = [
     catalog: '文旅人群',
     canDelete: false,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '亲子家庭' }],
   },
   {
     id: '230001',
     name: '游轮航次关注客群',
+    description: '游轮航次关注客群，覆盖询价与收藏行为，用于航次开售提醒',
     count: 932,
     type: '静态人群',
     creator: 'demo',
@@ -165,10 +174,12 @@ export let crowds = [
     catalog: '未分类',
     canDelete: true,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
   {
     id: '229880',
     name: '惠游重庆新客礼遇',
+    description: '惠游重庆近90天新注册会员，首单礼遇与景区联票引导',
     count: 3102,
     type: '条件人群',
     creator: 'WangSiyi',
@@ -179,10 +190,12 @@ export let crowds = [
     catalog: '文旅人群',
     canDelete: false,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
   {
     id: '228100',
     name: '重宾粽礼意向客群',
+    description: '端午重宾粽礼意向客群（演示小样本），用于礼品升单试点',
     count: 12,
     type: '静态人群',
     creator: 'demo',
@@ -193,6 +206,7 @@ export let crowds = [
     catalog: '未分类',
     canDelete: true,
     canCopy: true,
+    tags: [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }],
   },
 ];
 
@@ -292,25 +306,6 @@ const importBatches = Array.from({ length: 8 }).map((_, i) => ({
   successCount: 100 + i * 10,
   failCount: i % 4 === 1 ? 5 + i : 0,
   createdAt: `2026-07-${String(10 + i).padStart(2, '0')} 11:00:00`,
-}));
-
-const wecomTags = Array.from({ length: 8 }).map((_, i) => ({
-  id: `wc${i + 1}`,
-  customerId: customers[i].customerIdMasked,
-  tagName: ['意向客户', '已成交', '待跟进', 'VIP'][i % 4],
-  nickname: `微信用户${i + 1}`,
-  openId: `ox_${1000 + i}`,
-  group: ['销售跟进', '会员运营'][i % 2],
-  corp: '重庆文旅企微',
-}));
-
-const weimobTags = Array.from({ length: 8 }).map((_, i) => ({
-  id: `wm${i + 1}`,
-  customerId: customers[i].customerIdMasked,
-  shop: ['惠游重庆', '国企优品'][i % 2],
-  tagName: ['微盟会员', '积分活跃', '优惠券敏感'][i % 3],
-  tagValue: ['是', '高', '中'][i % 3],
-  wid: `WID${9000 + i}`,
 }));
 
 const products = Array.from({ length: 20 }).map((_, i) => ({
@@ -532,7 +527,7 @@ export default {
             activityId: 'ACT202604',
             activityName: '高价值客户专属礼',
             crowdName: '国企优品高价值客户',
-            channel: '企微发消息',
+            channel: '企微发消息（二期）',
             result: '成功',
             executedAt: '2026-06-20 11:00:00',
           },
@@ -677,9 +672,15 @@ export default {
     if (calcStatus && calcStatus !== '不限') {
       list = list.filter((x) => ((x as any).calcStatus || 'success') === calcStatus);
     }
+    const currentUser = String((req.query as Record<string, string>).currentUser || 'demo');
     if (onlyMine === 'true' || onlyMine === '1') {
-      list = list.filter((x) => x.creator === 'demo');
+      list = list.filter((x) => x.creator === currentUser);
     }
+    list.sort((a, b) => {
+      const ka = (a as any).updatedAt || a.createdAt || '';
+      const kb = (b as any).updatedAt || b.createdAt || '';
+      return String(kb).localeCompare(String(ka));
+    });
     res.json(pageSlice(list, current, pageSize));
   },
   'POST /api/customer-asset/crowds': (req: Request, res: Response) => {
@@ -702,6 +703,7 @@ export default {
     const crowd = {
       id: String(240000 + (Date.now() % 10000)),
       name,
+      description: String(body.description || '').trim() || undefined,
       count: 0,
       type: body.type || '条件人群',
       creator: 'demo',
@@ -721,6 +723,51 @@ export default {
     };
     crowds = [crowd as any, ...crowds];
     res.json({ success: true, data: crowd });
+  },
+  'PUT /api/customer-asset/crowds/:id': (req: Request, res: Response) => {
+    const idx = crowds.findIndex((c) => c.id === req.params.id);
+    if (idx < 0) {
+      res.json({ success: false, errorMessage: '人群不存在' });
+      return;
+    }
+    if ((crowds[idx] as any).calcStatus === 'calculating') {
+      res.json({ success: false, errorMessage: '计算中不可编辑' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, any>;
+    const name = String(body.name || '').trim();
+    if (!name) {
+      res.json({ success: false, errorMessage: '请填写人群名称' });
+      return;
+    }
+    if (crowds.some((c) => c.id !== req.params.id && c.name === name)) {
+      res.json({ success: false, errorMessage: '人群名称已存在，请换一个名称' });
+      return;
+    }
+    const tags = Array.isArray(body.tags) ? body.tags : [];
+    if (!tags.length) {
+      res.json({ success: false, errorMessage: '请至少选择一个标签' });
+      return;
+    }
+    const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    crowds[idx] = {
+      ...crowds[idx],
+      name,
+      description: String(body.description || '').trim() || undefined,
+      type: body.type || crowds[idx].type,
+      centers: Array.isArray(body.centers) ? body.centers.map(String) : (crowds[idx] as any).centers,
+      conditions: body.conditions || (crowds[idx] as any).conditions,
+      tags,
+      updatedAt: ts,
+      canDelete: false,
+      canCopy: false,
+      count: 0,
+      calcStatus: 'calculating',
+      calcStartedAt: new Date().toISOString(),
+      calcApplied: false,
+      calcError: undefined,
+    } as any;
+    res.json({ success: true, data: crowds[idx] });
   },
   'DELETE /api/customer-asset/crowds/:id': (req: Request, res: Response) => {
     const hit = crowds.find((c) => c.id === req.params.id);
@@ -757,7 +804,10 @@ export default {
   },
   'GET /api/customer-asset/crowds/:id': (req: Request, res: Response) => {
     const item = crowds.find((c) => c.id === req.params.id) || crowds[0];
-    const tagPart = ((item as any).tags || [])
+    const tags = ((item as any).tags || []).length
+      ? (item as any).tags
+      : [{ source: 'person', sourceLabel: '人群标签', kind: 'customer', group: '行为类', tag: '高价值' }];
+    const tagPart = tags
       .map((t: any) => t?.tag || t?.name || '')
       .filter(Boolean)
       .map((n: string) => `标签「${n}」`)
@@ -770,6 +820,9 @@ export default {
       success: true,
       data: {
         ...item,
+        description: (item as any).description || '营销活动默认目标人群，可按活动节点引用',
+        tags,
+        conditionsRaw: (item as any).conditions || {},
         conditions: conditionsText,
         conditionGroups: summarizeDimFilters((item as any).conditions),
         members: customers.slice(0, 12).map((c, i) => ({
@@ -777,24 +830,12 @@ export default {
           oneId: `OID20260812${String(i + 1).padStart(4, '0')}`,
           memberId: c.memberId,
           name: c.name || ['张三', '李四', '王五', '赵六', '钱七'][i % 5],
+          phone: c.phone,
           phoneMasked: c.phoneMasked,
           centers: [['长寿工惠', '山城工惠', '国企优品', '文旅惠'][i % 4]],
           source:
             i % 3 === 0 ? '标签圈选' : i % 3 === 1 ? '维度筛选' : '标签+维度',
         })),
-        portrait: {
-          gender: [
-            { name: '男', value: 42 },
-            { name: '女', value: 38 },
-            { name: '未知', value: 20 },
-          ],
-          age: [
-            { name: '18-24', value: 15 },
-            { name: '25-34', value: 40 },
-            { name: '35-44', value: 30 },
-            { name: '45+', value: 15 },
-          ],
-        },
       },
     });
   },
@@ -848,12 +889,6 @@ export default {
     const { current = 1, pageSize = 10, level } = req.query as Record<string, string>;
     const list = level ? importBatches.filter((x) => x.level === level) : importBatches;
     res.json(pageSlice(list, current, pageSize));
-  },
-  'GET /api/customer-asset/tags/wecom': (req: Request, res: Response) => {
-    res.json(pageSlice(wecomTags, req.query.current as string, req.query.pageSize as string));
-  },
-  'GET /api/customer-asset/tags/weimob': (req: Request, res: Response) => {
-    res.json(pageSlice(weimobTags, req.query.current as string, req.query.pageSize as string));
   },
   'GET /api/customer-asset/tags/activity': (req: Request, res: Response) => {
     const { current = 1, pageSize = 10, group, keyword, syncSearch } = req.query as Record<

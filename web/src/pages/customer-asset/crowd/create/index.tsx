@@ -1,56 +1,86 @@
 import {
   PageContainer,
-  ProFormSelect,
+  ProFormTextArea,
   StepsForm,
 } from '@ant-design/pro-components';
-import { history, request, useSearchParams } from '@umijs/max';
-import { Button, Card, Form, Input, Space, message } from 'antd';
-import React, { useEffect, useState } from 'react';
+import { history, request, useParams, useSearchParams } from '@umijs/max';
+import { Button, Card, Form, Input, Space, Typography, message } from 'antd';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   MultiLibraryTagPicker,
+  libraryTagKey,
   type LibraryTagItem,
 } from '@/components/Tagging';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import TitleWithTip from '@/components/TitleWithTip';
-import TagRuleConditionsEditor from '@/pages/tag-center/components/TagRuleConditionsEditor';
-import type { TagRuleConditions } from '@/utils/tagRuleTypes';
-import { emptyTagRuleConditions } from '@/utils/tagRuleTypes';
 import { pageHeader } from '@/utils/pageHeader';
-import { useAllowedCenters } from '@/utils/useAllowedCenters';
 
 const CrowdCreatePage: React.FC = () => {
+  const { id: editId } = useParams<{ id?: string }>();
+  const isEdit = Boolean(editId);
   const [searchParams] = useSearchParams();
   const copyName = searchParams.get('copyName') || '';
-  const { options: centerOptions } = useAllowedCenters();
 
+  const [loading, setLoading] = useState(isEdit);
   const [name, setName] = useState(copyName);
   const [nameError, setNameError] = useState<string>();
+  const [description, setDescription] = useState('');
   const [existingNames, setExistingNames] = useState<string[]>([]);
-  const [persistType, setPersistType] = useState('正式人群');
-  const [centers, setCenters] = useState<string[]>(
-    centerOptions.length ? [centerOptions[0].value] : [],
-  );
-  const [selectedTags, setSelectedTags] = useState<LibraryTagItem[]>([]);
-  const [tagError, setTagError] = useState<string>();
-  const [conditions, setConditions] = useState<TagRuleConditions>(emptyTagRuleConditions());
+  const [includeTags, setIncludeTags] = useState<LibraryTagItem[]>([]);
+  const [excludeTags, setExcludeTags] = useState<LibraryTagItem[]>([]);
+  const [includeError, setIncludeError] = useState<string>();
+  const [excludeError, setExcludeError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+  const [estimating, setEstimating] = useState(false);
+  const [estimateCount, setEstimateCount] = useState<number | null>(null);
+  const [originalName, setOriginalName] = useState('');
 
   useEffect(() => {
-    if (copyName) setName(copyName);
-  }, [copyName]);
+    if (copyName && !isEdit) setName(copyName);
+  }, [copyName, isEdit]);
 
   useEffect(() => {
-    if (!centers.length && centerOptions.length) {
-      setCenters([centerOptions[0].value]);
-    }
-  }, [centerOptions, centers.length]);
-
-  useEffect(() => {
-    request<{ data: { name: string }[] }>('/api/customer-asset/crowds', {
+    request<{ data: { id: string; name: string }[] }>('/api/customer-asset/crowds', {
       params: { current: 1, pageSize: 200 },
     }).then((res) => {
       setExistingNames((res.data || []).map((x) => x.name));
     });
   }, []);
+
+  useEffect(() => {
+    if (!isEdit || !editId) return;
+    setLoading(true);
+    request<{
+      data: {
+        name?: string;
+        description?: string;
+        tags?: LibraryTagItem[];
+        includeTags?: LibraryTagItem[];
+        excludeTags?: LibraryTagItem[];
+      };
+    }>(`/api/customer-asset/crowds/${editId}`)
+      .then((res) => {
+        const d = res.data || {};
+        setName(d.name || '');
+        setOriginalName(d.name || '');
+        setDescription(d.description || '');
+        const include =
+          (Array.isArray(d.includeTags) && d.includeTags.length
+            ? d.includeTags
+            : d.tags) || [];
+        setIncludeTags(include as LibraryTagItem[]);
+        setExcludeTags(
+          Array.isArray(d.excludeTags) ? (d.excludeTags as LibraryTagItem[]) : [],
+        );
+        setEstimateCount(null);
+      })
+      .finally(() => setLoading(false));
+  }, [isEdit, editId]);
+
+  const overlapKeys = useMemo(() => {
+    const includeSet = new Set(includeTags.map(libraryTagKey));
+    return excludeTags.filter((t) => includeSet.has(libraryTagKey(t))).map(libraryTagKey);
+  }, [includeTags, excludeTags]);
 
   const checkNameDup = (raw: string) => {
     const n = raw.trim();
@@ -58,9 +88,46 @@ const CrowdCreatePage: React.FC = () => {
       setNameError(undefined);
       return false;
     }
-    const dup = existingNames.some((x) => x === n);
+    const dup = existingNames.some((x) => {
+      if (isEdit && x === originalName) return false;
+      return x === n;
+    });
     setNameError(dup ? '人群名称已存在，请换一个名称' : undefined);
     return dup;
+  };
+
+  const handleEstimate = async () => {
+    if (!includeTags.length) {
+      message.warning('请先在第二步选择包含条件标签');
+      return;
+    }
+    if (overlapKeys.length) {
+      setExcludeError('同一标签不能同时出现在包含与排除条件中');
+      message.error('同一标签不能同时出现在包含与排除条件中');
+      return;
+    }
+    setExcludeError(undefined);
+    setEstimating(true);
+    try {
+      const res = await request<{
+        success?: boolean;
+        errorMessage?: string;
+        data?: { count?: number };
+      }>('/api/customer-asset/crowds/estimate', {
+        method: 'POST',
+        data: { includeTags, excludeTags },
+        skipErrorHandler: true,
+      });
+      if (res?.success === false) {
+        message.error(res.errorMessage || '估数失败');
+        return;
+      }
+      setEstimateCount(Number(res?.data?.count) || 0);
+    } catch (e: any) {
+      message.error(e?.message || '估数失败');
+    } finally {
+      setEstimating(false);
+    }
   };
 
   const handleFinish = async () => {
@@ -72,36 +139,42 @@ const CrowdCreatePage: React.FC = () => {
       message.error('人群名称已存在，请换一个名称');
       return false;
     }
-    if (!centers.length) {
-      message.warning('请选择平台');
+    if (!includeTags.length) {
+      setIncludeError('请至少选择一个包含条件标签');
+      message.warning('请至少选择一个包含条件标签');
       return false;
     }
-    if (!selectedTags.length) {
-      setTagError('请至少选择一个标签');
-      message.warning('请至少选择一个标签');
+    if (overlapKeys.length) {
+      setExcludeError('同一标签不能同时出现在包含与排除条件中');
+      message.error('同一标签不能同时出现在包含与排除条件中');
       return false;
     }
+    setExcludeError(undefined);
     setSubmitting(true);
     try {
-      const res = await request<{ success: boolean; errorMessage?: string; data?: { id: string } }>(
-        '/api/customer-asset/crowds',
-        {
-          method: 'POST',
-          data: {
-            name: name.trim(),
-            type: persistType === '临时人群' ? '临时人群' : '条件人群',
-            centers,
-            tags: selectedTags,
-            conditions,
-            startCalc: true,
-          },
-        },
-      );
+      const payload = {
+        name: name.trim(),
+        description: description.trim() || undefined,
+        type: '条件人群',
+        includeTags,
+        excludeTags,
+        tags: includeTags,
+        startCalc: true,
+      };
+      const res = isEdit
+        ? await request<{ success: boolean; errorMessage?: string }>(
+            `/api/customer-asset/crowds/${editId}`,
+            { method: 'PUT', data: payload },
+          )
+        : await request<{ success: boolean; errorMessage?: string }>(
+            '/api/customer-asset/crowds',
+            { method: 'POST', data: payload },
+          );
       if (res?.success === false) {
         message.error(res.errorMessage || '提交失败');
         return false;
       }
-      message.success('已提交计算，请在列表查看进度');
+      message.success(isEdit ? '已保存并提交计算' : '已提交计算，请在列表查看进度');
       history.push('/crowd');
       return true;
     } finally {
@@ -111,16 +184,23 @@ const CrowdCreatePage: React.FC = () => {
 
   return (
     <PageContainer
+      loading={loading}
       {...pageHeader({
-        title: '新建目标人群',
+        title: (
+          <PageLogicTitle
+            title={isEdit ? '编辑目标人群' : '新建目标人群'}
+            moduleId="crowd-create"
+          />
+        ),
         backTo: '/crowd',
         crumbs: [
           { title: '目标人群', path: '/crowd' },
-          { title: '新建目标人群' },
+          { title: isEdit ? '编辑目标人群' : '新建目标人群' },
         ],
       })}
     >
       <StepsForm
+        key={isEdit ? `edit-${editId}-${loading ? '0' : '1'}` : 'create'}
         onFinish={handleFinish}
         containerStyle={{ width: '100%', maxWidth: '100%' }}
         style={{ width: '100%' }}
@@ -132,7 +212,10 @@ const CrowdCreatePage: React.FC = () => {
                 marginTop: 24,
                 width: '100%',
                 display: 'flex',
+                flexWrap: 'wrap',
                 justifyContent: 'center',
+                alignItems: 'center',
+                gap: 16,
               }}
             >
               {submitter}
@@ -143,16 +226,30 @@ const CrowdCreatePage: React.FC = () => {
           render: (props) => {
             const { step, onPre, onSubmit } = props;
             return (
-              <Space>
+              <Space wrap>
                 {step > 0 ? <Button onClick={() => onPre?.()}>上一步</Button> : null}
-                {step < 1 ? (
+                {step < 2 ? (
                   <Button type="primary" onClick={() => props.onSubmit?.()}>
                     下一步
                   </Button>
                 ) : (
-                  <Button type="primary" loading={submitting} onClick={() => onSubmit?.()}>
-                    提交计算
-                  </Button>
+                  <>
+                    <Button loading={estimating} onClick={handleEstimate}>
+                      计算人数
+                    </Button>
+                    <Button type="primary" loading={submitting} onClick={() => onSubmit?.()}>
+                      保存并计算
+                    </Button>
+                    {estimateCount !== null ? (
+                      <Typography.Text type="secondary">
+                        预估约{' '}
+                        <Typography.Text strong>
+                          {estimateCount.toLocaleString()}
+                        </Typography.Text>{' '}
+                        人（仅预览，不落库）
+                      </Typography.Text>
+                    ) : null}
+                  </>
                 )}
                 <Button onClick={() => history.push('/crowd')}>取消</Button>
               </Space>
@@ -163,11 +260,10 @@ const CrowdCreatePage: React.FC = () => {
         <StepsForm.StepForm
           name="basic"
           title="基本信息"
-          stepProps={{ description: '名称与平台' }}
+          stepProps={{ description: '名称与描述' }}
           initialValues={{
-            name: copyName || '',
-            persistType: '正式人群',
-            centers: centerOptions[0] ? [centerOptions[0].value] : [],
+            name: name || copyName || '',
+            description: description || '',
           }}
           onFinish={async (values) => {
             const nextName = String(values.name || name || '').trim();
@@ -179,14 +275,8 @@ const CrowdCreatePage: React.FC = () => {
               message.error('人群名称已存在，请换一个名称');
               return false;
             }
-            const nextCenters = (values.centers as string[]) || centers;
-            if (!nextCenters?.length) {
-              message.warning('请选择平台');
-              return false;
-            }
             setName(nextName);
-            setCenters(nextCenters);
-            setPersistType(String(values.persistType || persistType));
+            setDescription(String(values.description ?? description).trim());
             return true;
           }}
         >
@@ -200,7 +290,7 @@ const CrowdCreatePage: React.FC = () => {
               >
                 <Input
                   value={name}
-                  placeholder="如：暑期亲子游意向"
+                  placeholder="如：近30天访问酒店页面未购买"
                   maxLength={40}
                   status={nameError ? 'error' : undefined}
                   onChange={(e) => {
@@ -210,91 +300,102 @@ const CrowdCreatePage: React.FC = () => {
                   onBlur={() => checkNameDup(name)}
                 />
               </Form.Item>
-              <ProFormSelect
-                name="centers"
-                label="平台"
-                options={centerOptions}
-                rules={[{ required: true, message: '请选择平台' }]}
-                width="md"
+              <ProFormTextArea
+                name="description"
+                label="描述"
+                placeholder="可选，说明圈选用途或业务口径"
                 fieldProps={{
-                  mode: 'multiple',
-                  placeholder: centerOptions.length ? '请选择平台' : '当前角色未配置平台权限',
-                  value: centers,
-                  onChange: (v: string[]) => setCenters(v || []),
-                  disabled: !centerOptions.length,
+                  rows: 3,
+                  maxLength: 200,
+                  showCount: true,
+                  value: description,
+                  onChange: (e) => setDescription(e.target.value),
                 }}
-                extra="选项来自角色「数据权限 · 平台」"
-              />
-              <ProFormSelect
-                name="persistType"
-                label="人群类型"
-                width="md"
-                options={[
-                  { label: '正式人群', value: '正式人群' },
-                  { label: '临时人群', value: '临时人群' },
-                ]}
-                fieldProps={{
-                  value: persistType,
-                  onChange: (v: string) => setPersistType(v),
-                }}
+                width="xl"
               />
             </div>
           </div>
         </StepsForm.StepForm>
 
         <StepsForm.StepForm
-          name="rule"
-          title="圈选条件"
-          stepProps={{ description: '选标签 + 维度筛选' }}
+          name="include"
+          title="包含条件"
+          stepProps={{ description: '选择人群标签' }}
           style={{ width: '100%', maxWidth: '100%' }}
           onFinish={async () => {
-            if (!selectedTags.length) {
-              setTagError('请至少选择一个标签');
-              message.warning('请至少选择一个标签');
+            if (!includeTags.length) {
+              setIncludeError('请至少选择一个包含条件标签');
+              message.warning('请至少选择一个包含条件标签');
               return false;
             }
-            setTagError(undefined);
+            setIncludeError(undefined);
             return true;
           }}
         >
-          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ width: '100%' }}>
             <Card
               size="small"
               title={
                 <TitleWithTip
-                  title="选择标签（必选）"
-                  tip={
-                    <div>
-                      <div>已选（必选）：请从下方标签页选择标签。</div>
-                      <div style={{ marginTop: 6 }}>
-                        对应「数据打标」五个列表的标签库；每个标签页内按分类展示，可跨页多选。
-                      </div>
-                    </div>
-                  }
+                  title="包含条件"
+                  tip="命中以下任一标签即可进入人群（组内为「或」）。至少选一个。"
                 />
               }
             >
+              <div style={{ marginBottom: 8, color: 'rgba(0,0,0,0.45)', fontSize: 13 }}>
+                人群标签
+              </div>
               <MultiLibraryTagPicker
-                value={selectedTags}
+                value={includeTags}
                 required
-                error={tagError}
+                error={includeError}
                 onChange={(next) => {
-                  setSelectedTags(next);
-                  if (next.length) setTagError(undefined);
+                  setIncludeTags(next);
+                  setEstimateCount(null);
+                  if (next.length) setIncludeError(undefined);
                 }}
               />
             </Card>
+          </div>
+        </StepsForm.StepForm>
 
+        <StepsForm.StepForm
+          name="exclude"
+          title="排除条件"
+          stepProps={{ description: '可选，从结果中减去' }}
+          style={{ width: '100%', maxWidth: '100%' }}
+          onFinish={async () => {
+            if (overlapKeys.length) {
+              setExcludeError('同一标签不能同时出现在包含与排除条件中');
+              message.error('同一标签不能同时出现在包含与排除条件中');
+              return false;
+            }
+            setExcludeError(undefined);
+            return true;
+          }}
+        >
+          <div style={{ width: '100%' }}>
             <Card
               size="small"
               title={
                 <TitleWithTip
-                  title="维度筛选（可选）"
-                  tip="七个维度 Tab；每维可添加多组条件（组内且、组间或）；维度之间关系可在 Tab 右侧切换。可不填。"
+                  title="排除条件"
+                  tip="从包含结果中去掉命中以下任一标签的人（组内为「或」）。可不选。"
                 />
               }
             >
-              <TagRuleConditionsEditor value={conditions} onChange={setConditions} />
+              <div style={{ marginBottom: 8, color: 'rgba(0,0,0,0.45)', fontSize: 13 }}>
+                人群标签
+              </div>
+              <MultiLibraryTagPicker
+                value={excludeTags}
+                error={excludeError}
+                onChange={(next) => {
+                  setExcludeTags(next);
+                  setEstimateCount(null);
+                  setExcludeError(undefined);
+                }}
+              />
             </Card>
           </div>
         </StepsForm.StepForm>

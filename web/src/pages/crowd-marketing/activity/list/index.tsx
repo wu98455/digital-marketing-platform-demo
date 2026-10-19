@@ -8,12 +8,16 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import { history, request, useAccess, useModel, useSearchParams } from '@umijs/max';
-import { Button, Checkbox, Dropdown, Modal, Space, Tag, message } from 'antd';
+import { Button, Checkbox, Dropdown, Form, Modal, Space, Tag, message } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import CenterTags from '@/components/CenterTags';
-import { MARKETING_CENTERS } from '@/utils/centers';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import {
+  centersIntersect,
+  isResourceOwner,
+  sortByExecutedThenCreated,
+} from '@/utils/resourceAccess';
 import { useAllowedCenters } from '@/utils/useAllowedCenters';
 
 /** 仅正式执行过的活动展示「执行结果」入口 */
@@ -82,6 +86,52 @@ type ApproverProfile = {
   approvers: string[];
 };
 
+/** 表单里审批人：string / number / ProFormSelect(SearchSelect) option 对象 */
+function normalizeApproverValue(raw: unknown): string {
+  if (raw == null || raw === '') return '';
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    return String(raw)
+      .trim()
+      .replace(/（自己）$/u, '')
+      .replace(/\(自己\)$/u, '');
+  }
+  if (Array.isArray(raw)) {
+    // 多选时取第一项
+    return normalizeApproverValue(raw[0]);
+  }
+  if (typeof raw === 'object') {
+    // 跳过 React 元素（SearchSelect 的 label 可能是 ReactNode）
+    if ((raw as { $$typeof?: unknown }).$$typeof) return '';
+    const o = raw as Record<string, unknown>;
+    // ProField SearchSelect option / labelInValue 合并结果
+    const dataItem =
+      o['data-item'] && typeof o['data-item'] === 'object'
+        ? (o['data-item'] as Record<string, unknown>)
+        : null;
+    const candidates: unknown[] = [
+      o.value,
+      o.key,
+      dataItem?.value,
+      dataItem?.key,
+      // 展示字段兜底（optionLabelProp 默认 label；DOM title/data_title）
+      typeof o.title === 'string' || typeof o.title === 'number' ? o.title : undefined,
+      typeof o.data_title === 'string' || typeof o.data_title === 'number'
+        ? o.data_title
+        : undefined,
+      typeof o.label === 'string' || typeof o.label === 'number' ? o.label : undefined,
+      typeof dataItem?.label === 'string' || typeof dataItem?.label === 'number'
+        ? dataItem?.label
+        : undefined,
+    ];
+    for (const c of candidates) {
+      const n = normalizeApproverValue(c);
+      if (n) return n;
+    }
+    return '';
+  }
+  return '';
+}
+
 const DEFAULT_CATALOGS = ['文旅营销', '业务目录', '未分类'];
 const PROTECTED = new Set(['未分类']);
 
@@ -101,11 +151,17 @@ const ActivityList: React.FC = () => {
   const access = useAccess();
   const [searchParams] = useSearchParams();
   const CURRENT_USER = String(initialState?.currentUser?.username || 'demo');
+  const { centers: allowedCenters } = useAllowedCenters();
   const canExecute = !!access.canActivityExecute;
-  const { options: centerOptions } = useAllowedCenters();
   const actionRef = useRef<ActionType | null>(null);
-  const createFormRef = useRef<ProFormInstance>(undefined);
   const searchFormRef = useRef<ProFormInstance>(undefined);
+  const [createForm] = Form.useForm();
+  /** 提交时读最新状态，避免 ModalForm 缓存旧 onFinish 闭包导致审批人永远为空 */
+  const createSubmitRef = useRef({
+    formMode: 'create' as 'create' | 'edit',
+    approvalSettings: { allowSelfApprove: false, approvers: [] as string[] },
+    currentUser: CURRENT_USER,
+  });
   const statusFromQuery = searchParams.get('status') || '';
   const initialStatus = (ACTIVITY_STATUS_FILTER as readonly string[]).includes(statusFromQuery)
     ? statusFromQuery
@@ -128,6 +184,12 @@ const ActivityList: React.FC = () => {
     allowSelfApprove: false,
     approvers: [],
   });
+
+  createSubmitRef.current = {
+    formMode,
+    approvalSettings,
+    currentUser: CURRENT_USER,
+  };
 
   const catalogOptions = useMemo(
     () => catalogs.map((name) => ({ label: name, value: name })),
@@ -154,43 +216,71 @@ const ActivityList: React.FC = () => {
     ]);
   };
 
-  const loadApprovalSettings = async () => {
-    const res = await request<{
-      data: { allowSelfApprove: boolean; approvers: string[] };
-    }>(`/api/system/users/${CURRENT_USER}/approver-options`);
-    if (res?.data) {
-      setApprovalSettings({
-        allowSelfApprove: !!res.data.allowSelfApprove,
-        approvers: res.data.approvers || [],
-      });
-    }
+  const loadApprovalSettings = async (): Promise<ApproverProfile> => {
+    const res = await request<any>(
+      `/api/system/users/${encodeURIComponent(CURRENT_USER)}/approver-options`,
+    );
+    // 兼容 { data: { approvers } } 与已解包 { approvers }
+    const payload =
+      res?.data && typeof res.data === 'object' && !Array.isArray(res.data) && 'approvers' in res.data
+        ? res.data
+        : res;
+    const approvers = Array.isArray(payload?.approvers) ? payload.approvers.map(String) : [];
+    const next: ApproverProfile = {
+      allowSelfApprove: !!payload?.allowSelfApprove,
+      approvers,
+    };
+    setApprovalSettings(next);
+    return next;
   };
 
   useEffect(() => {
     loadApprovalSettings();
   }, [CURRENT_USER]);
 
-  useEffect(() => {
-    if (createOpen) {
-      loadApprovalSettings();
-      if (formMode === 'create') loadTemplates();
-    }
-  }, [createOpen, formMode]);
-
-  const openCreateActivity = () => {
-    setFormMode('create');
-    setEditingActivity(null);
-    setCreateOpen(true);
+  const syncCreateFormValues = (values: Record<string, unknown>) => {
+    createForm.setFieldsValue(values);
+    // Modal 挂载后再写一次，避免字段尚未注册时写入丢失
+    window.setTimeout(() => {
+      createForm.setFieldsValue(values);
+    }, 0);
   };
 
-  const openEditActivity = (row: ActivityItem) => {
+  const openCreateActivity = async () => {
+    setFormMode('create');
+    setEditingActivity(null);
+    const settings = await loadApprovalSettings();
+    await loadTemplates();
+    if (!settings.approvers.length) {
+      message.warning('请先在「系统管理 / 用户管理」为当前账号配置审批人');
+    }
+    const values = {
+      name: undefined,
+      category: '未分类',
+      periodic: false,
+      template: 'blank',
+      approver: settings.approvers[0] || undefined,
+    };
+    setCreateOpen(true);
+    syncCreateFormValues(values);
+  };
+
+  const openEditActivity = async (row: ActivityItem) => {
     if (!canEditByStatus(row.status)) {
       message.warning('当前状态不可编辑');
       return;
     }
     setFormMode('edit');
     setEditingActivity(row);
+    await loadApprovalSettings();
+    const values = {
+      name: row.name,
+      category: row.catalog,
+      periodic: !!row.periodic,
+      approver: row.approver || undefined,
+    };
     setCreateOpen(true);
+    syncCreateFormValues(values);
   };
 
   const openCreateCatalog = () => {
@@ -229,8 +319,8 @@ const ActivityList: React.FC = () => {
       content: '该分类下的活动将归入「未分类」（演示）',
       onOk: () => {
         setCatalogs((prev) => prev.filter((x) => x !== target));
-        if (createFormRef.current?.getFieldValue('category') === target) {
-          createFormRef.current?.setFieldsValue({ category: '未分类' });
+        if (createForm.getFieldValue('category') === target) {
+          createForm.setFieldsValue({ category: '未分类' });
         }
         message.success('已删除分类（演示）');
         actionRef.current?.reload();
@@ -338,13 +428,6 @@ const ActivityList: React.FC = () => {
     },
     { title: '创建人', dataIndex: 'creatorSearch', hideInTable: true },
     {
-      title: '平台',
-      dataIndex: 'centerSearch',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
-    },
-    {
       title: '是否周期活动',
       dataIndex: 'periodicSearch',
       hideInTable: true,
@@ -353,14 +436,14 @@ const ActivityList: React.FC = () => {
       valueEnum: { 全部: { text: '全部' }, 是: { text: '是' }, 否: { text: '否' } },
     },
     {
-      title: '创建时间',
-      dataIndex: 'createdAtRange',
+      title: '执行时间',
+      dataIndex: 'executedAtRange',
       hideInTable: true,
       valueType: 'dateRange',
     },
     {
-      title: '执行时间',
-      dataIndex: 'executedAtRange',
+      title: '创建时间',
+      dataIndex: 'createdAtRange',
       hideInTable: true,
       valueType: 'dateRange',
     },
@@ -380,17 +463,6 @@ const ActivityList: React.FC = () => {
       ),
     },
     {
-      title: '平台',
-      dataIndex: 'centers',
-      search: false,
-      width: 180,
-      render: (_, row) => {
-        const n = Number(String(row.id).replace(/\D/g, '') || 0);
-        const fallback = [MARKETING_CENTERS[n % MARKETING_CENTERS.length]];
-        return <CenterTags centers={row.centers?.length ? row.centers : fallback} />;
-      },
-    },
-    {
       title: '状态',
       dataIndex: 'status',
       search: false,
@@ -407,7 +479,6 @@ const ActivityList: React.FC = () => {
     },
     { title: '审批人', dataIndex: 'approver', search: false, width: 100 },
     { title: '创建人', dataIndex: 'creator', search: false, width: 100 },
-    { title: '创建时间', dataIndex: 'createdAt', search: false, width: 170 },
     {
       title: '执行时间',
       dataIndex: 'executedAt',
@@ -420,6 +491,7 @@ const ActivityList: React.FC = () => {
         return row.executedAt || '—';
       },
     },
+    { title: '创建时间', dataIndex: 'createdAt', search: false, width: 170 },
     {
       title: '操作',
       valueType: 'option',
@@ -430,19 +502,34 @@ const ActivityList: React.FC = () => {
         /** 仅指定审批人可见通过/驳回 */
         const canDecide =
           row.status === '待审批' && String(row.approver || '') === CURRENT_USER;
-        const canFormalRun = canExecute && row.status === '已通过';
-        const canResume = canExecute && row.status === '已暂停';
-        const canPause = canExecute && row.status === '进行中';
-        const showEdit = canEditByStatus(row.status);
+        const mine = isResourceOwner(row.creator, CURRENT_USER);
+        const canFormalRun = canExecute && mine && row.status === '已通过';
+        const canResume = canExecute && mine && row.status === '已暂停';
+        const canPause = canExecute && mine && row.status === '进行中';
+        const showEdit = mine && canEditByStatus(row.status);
         const showExecResult = canViewExecResult(row.status);
-        const showDelete = canDeleteByStatus(row.status);
+        const showDelete = mine && canDeleteByStatus(row.status);
         const moreItems = [
-          {
-            key: 'pin',
-            label: row.pinned ? '取消置顶' : '置顶',
-            onClick: () =>
-              message.success(row.pinned ? '已取消置顶（演示）' : '已置顶（演示）'),
-          },
+          ...(mine
+            ? [
+                {
+                  key: 'pin',
+                  label: row.pinned ? '取消置顶' : '置顶',
+                  onClick: async () => {
+                    const res = await request<{ success?: boolean; errorMessage?: string }>(
+                      `/api/crowd-marketing/activities/${row.id}/pin`,
+                      { method: 'POST' },
+                    );
+                    if (res?.success === false) {
+                      message.error(res.errorMessage || '操作失败');
+                      return;
+                    }
+                    message.success(row.pinned ? '已取消置顶' : '已置顶');
+                    actionRef.current?.reload();
+                  },
+                },
+              ]
+            : []),
           {
             key: 'copy',
             label: '复制',
@@ -495,13 +582,11 @@ const ActivityList: React.FC = () => {
     },
   ];
 
-  const defaultApprover = approverOptions[0]?.value;
-
   return (
     <PageContainer title={false}>
       <ProTable<ActivityItem>
         key={`activity-list-${initialStatus}`}
-        headerTitle="营销活动"
+        headerTitle={<PageLogicTitle title="营销活动" moduleId="marketing-activity" />}
         actionRef={actionRef}
         formRef={searchFormRef}
         rowKey="id"
@@ -577,15 +662,18 @@ const ActivityList: React.FC = () => {
             待我审批
           </Checkbox>,
         ]}
-        request={async (params) =>
-          request('/api/crowd-marketing/activities', {
+        request={async (params) => {
+          const res = await request<{
+            data: ActivityItem[];
+            total: number;
+            success: boolean;
+          }>('/api/crowd-marketing/activities', {
             params: {
               ...params,
               keyword: params.keyword,
               status: params.statusSearch,
               catalog: params.catalogSearch,
               creator: params.creatorSearch,
-              center: params.centerSearch,
               periodic:
                 params.periodicSearch && params.periodicSearch !== '全部'
                   ? params.periodicSearch
@@ -594,90 +682,161 @@ const ActivityList: React.FC = () => {
               onlyMine: onlyMine ? 'true' : undefined,
               pendingApprove: pendingApprove ? 'true' : undefined,
               currentUser: CURRENT_USER,
+              allowedCenters: allowedCenters.join(','),
+              pageSize: 200,
+              current: 1,
             },
-          })
-        }
+          });
+          let list = (res.data || []).filter((x) =>
+            centersIntersect(x.centers, allowedCenters),
+          );
+          list = sortByExecutedThenCreated(list);
+          const current = Number(params.current) || 1;
+          const pageSize = Number(params.pageSize) || 10;
+          const start = (current - 1) * pageSize;
+          return {
+            ...res,
+            data: list.slice(start, start + pageSize),
+            total: list.length,
+          };
+        }}
       />
 
       <ModalForm
         title={formMode === 'create' ? '新建活动' : '编辑活动'}
-        formRef={createFormRef}
+        form={createForm}
         open={createOpen}
         onOpenChange={(open) => {
           setCreateOpen(open);
-          if (!open) setEditingActivity(null);
+          if (!open) {
+            setEditingActivity(null);
+            createForm.resetFields();
+          }
         }}
-        modalProps={{ destroyOnHidden: true }}
-        initialValues={
-          formMode === 'edit' && editingActivity
-            ? {
-                name: editingActivity.name,
-                category: editingActivity.catalog,
-                approver: editingActivity.approver,
-                periodic: !!editingActivity.periodic,
-              }
-            : {
-                category: '未分类',
-                approver: defaultApprover,
-                periodic: false,
-                template: 'blank',
-              }
-        }
+        modalProps={{ destroyOnHidden: true, width: 560 }}
+        onFinishFailed={() => {
+          message.error('请完善必填项后再提交');
+        }}
         onFinish={async (values) => {
-          if (!values.approver) {
-            message.error('请选择审批人');
-            return false;
-          }
-          if (!approvalSettings.approvers.length) {
-            message.error('请先在「系统管理 / 用户管理」为当前账号配置活动审批人');
-            return false;
-          }
-          if (!approvalSettings.allowSelfApprove && values.approver === CURRENT_USER) {
-            message.error('当前账号不允许自己审批，请选择其他审批人或在用户管理中开启');
-            return false;
-          }
-          if (formMode === 'edit') {
-            message.success(`已更新活动「${values.name}」（演示）`);
+          try {
+            const { formMode: mode, approvalSettings: settings, currentUser } =
+              createSubmitRef.current;
+            // values 与 getFieldValue 可能不一致；两者都走 normalize，避免 ?? 遇到 ''/坏对象时短路
+            let approver =
+              normalizeApproverValue(values?.approver) ||
+              normalizeApproverValue(createForm.getFieldValue('approver'));
+            if (!approver && settings.approvers.length === 1) {
+              approver = settings.approvers[0];
+              createForm.setFieldsValue({ approver });
+            }
+            if (!approver) {
+              message.error('请选择审批人');
+              return false;
+            }
+            if (!settings.approvers.length) {
+              message.error('请先在「系统管理 / 用户管理」为当前账号配置审批人');
+              return false;
+            }
+            if (!settings.approvers.includes(approver)) {
+              message.error('审批人不在您的可选名单中，请重新选择');
+              return false;
+            }
+            if (!settings.allowSelfApprove && approver === currentUser) {
+              message.error('当前账号不允许自己审批，请选择其他审批人或在用户管理中开启');
+              return false;
+            }
+            const actName = String(values.name || '').trim();
+            if (!actName) {
+              message.error('请填写活动名称');
+              return false;
+            }
+            if (mode === 'edit') {
+              if (!editingActivity?.id) {
+                message.error('活动不存在');
+                return false;
+              }
+              const res: any = await request(`/api/crowd-marketing/activities/${editingActivity.id}`, {
+                method: 'PUT',
+                data: {
+                  name: actName,
+                  category: values.category,
+                  catalog: values.category,
+                  periodic: !!values.periodic,
+                  approver,
+                },
+                skipErrorHandler: true,
+              });
+              if (res?.success === false) {
+                message.error(res.errorMessage || '更新失败');
+                return false;
+              }
+              message.success(`已更新活动「${actName}」（演示）`);
+              actionRef.current?.reload();
+              return true;
+            }
+            const res: any = await request('/api/crowd-marketing/activities', {
+              method: 'POST',
+              data: {
+                name: actName,
+                category: values.category,
+                catalog: values.category,
+                periodic: !!values.periodic,
+                template: values.template,
+                approver,
+                currentUser,
+                creator: currentUser,
+              },
+              skipErrorHandler: true,
+            });
+            if (res?.success === false) {
+              message.error(res.errorMessage || '创建失败');
+              return false;
+            }
+            const createdId = res?.data?.id || res?.id || 'ACT202600';
+            message.success(`已创建活动「${actName}」（演示）`);
+            if (values.template && values.template !== 'blank') {
+              message.info('已套用模板（演示）');
+            }
             actionRef.current?.reload();
+            history.push(`/crowd-marketing/activity/design/${createdId}`);
             return true;
-          }
-          const res = await request<{ success: boolean; data?: ActivityItem; errorMessage?: string }>(
-            '/api/crowd-marketing/activities',
-            { method: 'POST', data: { ...values, currentUser: CURRENT_USER, creator: CURRENT_USER } },
-          );
-          if (res?.success === false) {
-            message.error(res.errorMessage || '创建失败');
+          } catch (e: any) {
+            message.error(e?.info?.errorMessage || e?.message || '创建失败');
             return false;
           }
-          message.success(`已创建活动「${values.name}」（演示）`);
-          const tpl = values.template;
-          if (tpl && tpl !== 'blank') {
-            message.info('已套用模板（演示）');
-          }
-          actionRef.current?.reload();
-          history.push(`/crowd-marketing/activity/design/${res.data?.id || 'ACT202600'}`);
-          return true;
         }}
       >
-        <ProFormText name="name" label="活动名称" rules={[{ required: true }]} />
-        <ProFormSelect
-          name="centers"
-          label="平台"
-          options={centerOptions}
-          rules={[{ required: true, message: '请选择平台' }]}
-          fieldProps={{
-            mode: 'multiple',
-            placeholder: centerOptions.length ? '请选择平台' : '当前角色未配置平台',
-            disabled: !centerOptions.length,
-          }}
-          extra="选项来自角色「数据权限 · 平台」"
+        <ProFormText
+          name="name"
+          label="活动名称"
+          rules={[
+            { required: true, message: '请填写活动名称' },
+            {
+              validator: async (_, value) => {
+                const n = String(value || '').trim();
+                if (!n) return;
+                const res: any = await request('/api/crowd-marketing/activities', {
+                  params: { current: 1, pageSize: 500 },
+                  skipErrorHandler: true,
+                });
+                const list: ActivityItem[] = Array.isArray(res?.data) ? res.data : [];
+                const dup = list.some(
+                  (a) =>
+                    a.name === n &&
+                    !(formMode === 'edit' && editingActivity && a.id === editingActivity.id),
+                );
+                if (dup) {
+                  return Promise.reject(new Error('活动名称已存在，请换一个名称'));
+                }
+              },
+            },
+          ]}
         />
         {formMode === 'create' ? (
           <ProFormSelect
             name="template"
             label="空版/活动模板"
             options={templateOptions}
-            initialValue="blank"
             extra={
               <a
                 onClick={(e) => {
@@ -708,7 +867,7 @@ const ActivityList: React.FC = () => {
               <a
                 onClick={(e) => {
                   e.preventDefault();
-                  openEditCatalog(createFormRef.current?.getFieldValue('category'));
+                  openEditCatalog(createForm.getFieldValue('category'));
                 }}
               >
                 编辑分类
@@ -716,7 +875,7 @@ const ActivityList: React.FC = () => {
               <a
                 onClick={(e) => {
                   e.preventDefault();
-                  removeCatalog(createFormRef.current?.getFieldValue('category'));
+                  removeCatalog(createForm.getFieldValue('category'));
                 }}
               >
                 删除分类
@@ -730,9 +889,15 @@ const ActivityList: React.FC = () => {
           label="审批人"
           options={approverOptions}
           rules={[{ required: true, message: '请选择审批人' }]}
-          extra={
-            <TypographyHint allowSelf={approvalSettings.allowSelfApprove} />
-          }
+          fieldProps={{
+            allowClear: false,
+            placeholder: approverOptions.length ? '请选择审批人' : '暂无可用审批人',
+            disabled: !approverOptions.length,
+            onChange: (v: unknown) => {
+              createForm.setFieldsValue({ approver: normalizeApproverValue(v) });
+            },
+          }}
+          extra={<TypographyHint allowSelf={approvalSettings.allowSelfApprove} />}
         />
       </ModalForm>
 
@@ -761,8 +926,8 @@ const ActivityList: React.FC = () => {
               return false;
             }
             setCatalogs((prev) => prev.map((x) => (x === editingCatalog ? name : x)));
-            if (createFormRef.current?.getFieldValue('category') === editingCatalog) {
-              createFormRef.current?.setFieldsValue({ category: name });
+            if (createForm.getFieldValue('category') === editingCatalog) {
+              createForm.setFieldsValue({ category: name });
             }
             message.success(`已更新分类为「${name}」（演示）`);
           }

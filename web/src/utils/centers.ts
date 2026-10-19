@@ -7,14 +7,38 @@ export const MARKETING_CENTERS = [
   '山城工惠',
   '国企优品',
   '文旅惠',
+  '乐和乐都',
+  '阿依河',
+  '金刀峡',
+  '乌江画廊景区',
 ] as const;
 
 export type MarketingCenter = (typeof MARKETING_CENTERS)[number];
+
+/** 小程序平台：打标落在「平台 + 会员编码」 */
+export const MINI_PROGRAM_CENTERS: readonly MarketingCenter[] = [
+  '长寿工惠',
+  '山城工惠',
+  '国企优品',
+  '文旅惠',
+];
+
+/** 非小程序（景区等）：通常仅有手机号，打标落在「平台 + 手机号」 */
+export const PHONE_ONLY_CENTERS: readonly MarketingCenter[] = [
+  '乐和乐都',
+  '阿依河',
+  '金刀峡',
+  '乌江画廊景区',
+];
 
 export const CENTER_OPTIONS = MARKETING_CENTERS.map((c) => ({
   label: c,
   value: c,
 }));
+
+export function isMiniProgramCenter(center: string): boolean {
+  return (MINI_PROGRAM_CENTERS as readonly string[]).includes(center);
+}
 
 /** 短信单价（元），演示成本估算 */
 export const DEMO_SMS_UNIT_COST = 0.05;

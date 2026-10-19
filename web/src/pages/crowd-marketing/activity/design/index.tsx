@@ -5,27 +5,32 @@ import {
   CloudUploadOutlined,
   CompressOutlined,
   DeleteOutlined,
+  DiffOutlined,
   EllipsisOutlined,
   ExpandOutlined,
+  FilterOutlined,
   FormOutlined,
   GiftOutlined,
   HistoryOutlined,
+  MergeCellsOutlined,
   MessageOutlined,
+  ClusterOutlined,
   PartitionOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  PlusOutlined,
   QuestionCircleOutlined,
   RedoOutlined,
   SaveOutlined,
   SearchOutlined,
+  SplitCellsOutlined,
   StarOutlined,
+  SwapOutlined,
   TagsOutlined,
   ThunderboltOutlined,
   UndoOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
-  FilterOutlined,
-  EyeOutlined,
 } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { history, request, useAccess, useLocation, useModel, useParams } from '@umijs/max';
@@ -33,7 +38,6 @@ import {
   Alert,
   Button,
   Cascader,
-  Checkbox,
   Collapse,
   DatePicker,
   Drawer,
@@ -55,24 +59,78 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { pageHeader } from '@/utils/pageHeader';
-import { MARKETING_CENTERS } from '@/utils/centers';
-import { PRODUCT_CATEGORY_OPTIONS } from '@/utils/tagRuleTypes';
+import TagRuleConditionsEditor from '@/pages/tag-center/components/TagRuleConditionsEditor';
 import {
+  PRODUCT_CATEGORY_OPTIONS,
   BROWSE_PAGE_CASCADE,
   CART_PRODUCT_CASCADE,
   CHANNEL_CODE_OPTIONS,
   JOIN_SPECIAL_CASCADE,
   SHARE_ACTIVITY_CASCADE,
   VISIT_CHANNEL_CASCADE,
+  emptyTagRuleConditions,
+  hasAnyDimCondition,
+  normalizeTagRuleConditions,
+  type TagRuleConditions,
 } from '@/utils/tagRuleTypes';
+import { getPointsMax } from '@/utils/pointsConfigStore';
+import { resolveSmsLibraryEntry } from '@/utils/smsTemplateStore';
 import { getFavoriteTagKeys, getRecentTagKeys, tagIdentity } from '@/utils/tagFavorites';
+import { MARKETING_CENTERS } from '@/utils/centers';
+import { useAllowedCenters } from '@/utils/useAllowedCenters';
 import {
   pickTestResultPresentation,
   runCanvasTest,
   type TestRunResult,
 } from './testRun';
+import {
+  applyReachIdentity,
+  isReachNode,
+  isWecomNode,
+  validateMultiReachNames,
+  WECOM_NODE_NAME,
+  WECOM_NODE_NAME_LEGACY,
+} from './canvasReach';
+import {
+  cascadeBranchStubIds,
+  defaultSplitGroups,
+  formatPriorityDedupeConfig,
+  formatSplitConfig,
+  mergeDedupePriorityRows,
+  parseDedupePriority,
+  parseSplitGroups,
+  splitRatioSum,
+  syncLabeledBranchOuts,
+  type DedupePriorityRow,
+  type SplitGroup,
+} from './canvasBranches';
+import ModuleLogicButton from '@/components/ModuleLogic';
 import './canvas.less';
+
+/** 节点配置弹窗挂逻辑说明 */
+const NODE_LOGIC_IDS: Record<string, string> = {
+  选人: 'canvas-node-pick',
+  发短信: 'canvas-node-sms',
+  [WECOM_NODE_NAME]: 'canvas-node-wecom',
+  [WECOM_NODE_NAME_LEGACY]: 'canvas-node-wecom',
+  小程序发券: 'canvas-node-coupon',
+  发优惠券: 'canvas-node-coupon',
+  加积分: 'canvas-node-points',
+  等待: 'canvas-node-wait',
+  是否购买: 'canvas-node-judge',
+  是否访问: 'canvas-node-visit',
+  去重: 'canvas-node-dedupe',
+  排重: 'canvas-node-dedupe',
+  拆分: 'canvas-node-split',
+  随机抽取: 'canvas-node-sample',
+  排除: 'canvas-node-setop',
+  合并: 'canvas-node-setop',
+  交集: 'canvas-node-setop',
+  开始: 'canvas-node-start',
+  结束: 'canvas-node-end',
+};
 
 type CanvasNode = {
   id: string;
@@ -112,7 +170,9 @@ const EDGE_ALIGN_EPS = 14;
 const CANVAS_MAX_NODES_PER_ROW = 8;
 
 function normalizeCanvasNodeName(name?: string) {
-  return name === '人群' || name === '人群圈选' ? '选人' : name || '节点';
+  if (name === '人群' || name === '人群圈选') return '选人';
+  if (name === '排重') return '去重';
+  return name || '节点';
 }
 
 /** 「是否购买」判断节点（布局/默认边专用） */
@@ -315,6 +375,105 @@ function layoutFlowNodes(
   });
 }
 
+/** 按连线拓扑自动排版：层序从左到右，同层纵向展开；分支桩贴近其源节点 */
+function autoLayoutByEdges(
+  allNodes: CanvasNode[],
+  allEdges: CanvasEdge[],
+): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  if (!allNodes.length) return { nodes: allNodes, edges: allEdges };
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+  const outs = new Map<string, string[]>();
+  const ins = new Map<string, string[]>();
+  allNodes.forEach((n) => {
+    outs.set(n.id, []);
+    ins.set(n.id, []);
+  });
+  allEdges.forEach((e) => {
+    if (!byId.has(e.source) || !byId.has(e.target)) return;
+    outs.get(e.source)!.push(e.target);
+    ins.get(e.target)!.push(e.source);
+  });
+
+  const depth = new Map<string, number>();
+  const start = allNodes.find((n) => n.type === '开始');
+  const queue: string[] = [];
+  if (start) {
+    depth.set(start.id, 0);
+    queue.push(start.id);
+  } else {
+    allNodes.forEach((n) => {
+      if (!(ins.get(n.id) || []).length) {
+        depth.set(n.id, 0);
+        queue.push(n.id);
+      }
+    });
+  }
+  while (queue.length) {
+    const id = queue.shift()!;
+    const d = depth.get(id) || 0;
+    (outs.get(id) || []).forEach((tid) => {
+      const next = d + 1;
+      if (!depth.has(tid) || (depth.get(tid) || 0) < next) {
+        depth.set(tid, next);
+        queue.push(tid);
+      }
+    });
+  }
+  allNodes.forEach((n) => {
+    if (!depth.has(n.id)) depth.set(n.id, 0);
+  });
+
+  const layers = new Map<number, CanvasNode[]>();
+  allNodes.forEach((n) => {
+    // 分支桩先不进层表，稍后贴源节点放置
+    if (n.meta?.branchStub === '1') return;
+    const d = depth.get(n.id) || 0;
+    if (!layers.has(d)) layers.set(d, []);
+    layers.get(d)!.push(n);
+  });
+
+  const pos = new Map<string, { x: number; y: number }>();
+  const maxDepth = Math.max(0, ...[...depth.values()]);
+  for (let d = 0; d <= maxDepth; d += 1) {
+    const layer = (layers.get(d) || []).slice().sort((a, b) => a.y - b.y || a.x - b.x);
+    const totalH = Math.max(0, (layer.length - 1) * CANVAS_NODE_GAP_Y);
+    const startY = CANVAS_LAYOUT_START_Y + Math.max(0, (200 - totalH) / 2);
+    layer.forEach((n, i) => {
+      pos.set(n.id, {
+        x: CANVAS_LAYOUT_START_X + d * CANVAS_NODE_GAP_X,
+        y: rowAlignedY(n.type, startY + i * CANVAS_NODE_GAP_Y),
+      });
+    });
+  }
+
+  // 分支出口：按源节点右侧纵向排列
+  const stubsBySource = new Map<string, CanvasNode[]>();
+  allNodes.forEach((n) => {
+    if (n.meta?.branchStub !== '1' || !n.meta.branchOf) return;
+    const sid = n.meta.branchOf;
+    if (!stubsBySource.has(sid)) stubsBySource.set(sid, []);
+    stubsBySource.get(sid)!.push(n);
+  });
+  stubsBySource.forEach((stubs, sid) => {
+    const srcPos = pos.get(sid) || { x: CANVAS_LAYOUT_START_X, y: CANVAS_LAYOUT_START_Y };
+    const ordered = stubs.slice().sort((a, b) => a.y - b.y || a.x - b.x);
+    const mid = (ordered.length - 1) / 2;
+    ordered.forEach((n, i) => {
+      pos.set(n.id, {
+        x: srcPos.x + CANVAS_NODE_GAP_X,
+        y: rowAlignedY(n.type, srcPos.y + (i - mid) * 100),
+      });
+    });
+  });
+
+  const nodes = allNodes.map((n) => {
+    const p = pos.get(n.id);
+    return p ? { ...n, x: p.x, y: p.y } : n;
+  });
+  // 保留原有锚点（sourceSide/targetSide）：只整理节点位置与折线，不改用户选定的出/入锚点
+  return { nodes, edges: allEdges };
+}
+
 /**
  * 含「是否购买」时：主链单行到判断；未购买向右接发券；已购买从判断底部接结束左侧
  */
@@ -421,27 +580,7 @@ function buildDefaultEdges(mapped: CanvasNode[]): CanvasEdge[] {
 /** 短信通道类型 */
 const SMS_CHANNEL_TYPES = [
   { value: 'normal', label: '普通短信' },
-  { value: '5g', label: '5G短信' },
-] as const;
-
-/** 短信发送频次：每天时间段 / 定点一次 */
-const SMS_FREQ_MODES = [
-  { value: 'slot', label: '每天时间段' },
-  { value: 'once', label: '每天定点一次' },
-] as const;
-
-/** 对齐小程序/中台：行为奖励并行「会员积分」与「成长值」两套账户 */
-const POINTS_REWARD_TYPES = [
-  {
-    value: 'member_points',
-    label: '会员积分',
-    tip: '可用积分，可用于积分商城兑换等（小程序「可用积分」）。',
-  },
-  {
-    value: 'growth',
-    label: '成长值',
-    tip: '成长值用于会员等级进阶，与会员积分分账（小程序「成长值中心」）。',
-  },
+  { value: '5g', label: '5G短信（待确定）' },
 ] as const;
 
 const PURCHASE_SCOPE_OPTIONS = [
@@ -547,11 +686,8 @@ function formatVisitConfig(meta?: Record<string, string>) {
 }
 
 function formatPointsConfig(meta?: Record<string, string>) {
-  const type =
-    POINTS_REWARD_TYPES.find((t) => t.value === (meta?.pointsRewardType || 'member_points'))
-      ?.label || '会员积分';
   const n = meta?.points || '100';
-  return `赠送 ${n} ${type === '成长值' ? '成长值' : '积分'}`;
+  return `赠送 ${n} 积分`;
 }
 
 function truncateText(text: string, max = 28) {
@@ -560,22 +696,11 @@ function truncateText(text: string, max = 28) {
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
-function formatSmsFreqConfig(meta?: Record<string, string>) {
-  const mode = meta?.smsFreqMode || 'slot';
-  if (mode === 'once') {
-    const at = meta?.smsFreqAt || '10:00';
-    return `每天 ${at} 发送一次`;
-  }
-  const start = meta?.smsFreqStart || '09:00';
-  const end = meta?.smsFreqEnd || '21:00';
-  return `每天 ${start}–${end}`;
-}
-
 /** 节点卡片矩形内短文案（过长省略） */
 function formatSmsConfig(meta?: Record<string, string>) {
   const content =
     meta?.smsContent ||
-    SMS_LIBRARY_TEMPLATES[meta?.smsTemplateKey || 'A']?.content ||
+    resolveSmsLibraryEntry(meta?.smsTemplateKey)?.content ||
     '';
   return truncateText(content, 36) || '请填写短信内容';
 }
@@ -589,7 +714,7 @@ function formatNodeCardFullDesc(node: CanvasNode): string {
   if (node.name === '发短信') {
     return (
       String(node.meta?.smsContent || '').trim() ||
-      SMS_LIBRARY_TEMPLATES[node.meta?.smsTemplateKey || 'A']?.content ||
+      resolveSmsLibraryEntry(node.meta?.smsTemplateKey)?.content ||
       raw ||
       '请填写短信内容'
     );
@@ -600,27 +725,168 @@ function formatNodeCardFullDesc(node: CanvasNode): string {
   return raw || formatNodeCardDesc(node);
 }
 
+function parseAudienceRuleConditions(meta?: Record<string, string>): TagRuleConditions {
+  try {
+    const raw = meta?.ruleConditionsJson;
+    if (!raw) return emptyTagRuleConditions();
+    return normalizeTagRuleConditions(JSON.parse(raw));
+  } catch {
+    return emptyTagRuleConditions();
+  }
+}
+
+function formatSetOpConfig(node: CanvasNode): string {
+  if (node.name === '排除') {
+    const base = node.meta?.setOpBaseLabel || '';
+    const ex = node.meta?.setOpExcludeLabels || '';
+    if (!base && !ex) return '请配置：从谁排除谁（最多 2 个选人）';
+    if (!base || !ex) return '请完整选择排除双方';
+    return `从 ${base} 排除 ${ex}`;
+  }
+  const labels = node.meta?.setOpSourceLabels || '';
+  if (node.name === '合并') return labels ? `合并：${labels}` : '请将至少 2 个选人连入本节点';
+  if (node.name === '交集') return labels ? `交集：${labels}` : '请将至少 2 个选人连入本节点';
+  return String(node.config || '').trim();
+}
+
+function isSetOpNodeName(name?: string) {
+  return name === '排除' || name === '合并' || name === '交集';
+}
+
+function isAudienceNode(node?: CanvasNode | null) {
+  return !!node && (node.type === '人群' || node.name === '选人');
+}
+
+function isSplitNode(node?: CanvasNode | null) {
+  return !!node && node.name === '拆分';
+}
+
+function isPriorityDedupeNode(node?: CanvasNode | null) {
+  return !!node && (node.name === '去重' || node.name === '排重');
+}
+
+function isBranchStubNode(node?: CanvasNode | null) {
+  return !!node && node.meta?.branchStub === '1';
+}
+
+/** 连入集合节点的选人：按画布位置（上→下、左→右）稳定排序 */
+function inboundAudienceNodes(
+  opNodeId: string,
+  allNodes: CanvasNode[],
+  allEdges: CanvasEdge[],
+): CanvasNode[] {
+  return allEdges
+    .filter((e) => e.target === opNodeId)
+    .map((e) => allNodes.find((n) => n.id === e.source))
+    .filter((n): n is CanvasNode => isAudienceNode(n))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** 去重入边：任意上游（不含开始/分支桩） */
+function inboundNodesForDedupe(
+  opNodeId: string,
+  allNodes: CanvasNode[],
+  allEdges: CanvasEdge[],
+): CanvasNode[] {
+  return allEdges
+    .filter((e) => e.target === opNodeId)
+    .map((e) => allNodes.find((n) => n.id === e.source))
+    .filter(
+      (n): n is CanvasNode =>
+        !!n && n.type !== '开始' && !isBranchStubNode(n) && n.id !== opNodeId,
+    )
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+function audienceShortLabel(n: CanvasNode): string {
+  const custom = String(n.meta?.audienceNodeName || '').trim();
+  if (custom) return custom;
+  const desc = formatNodeCardDesc(n);
+  return desc && desc !== n.name ? desc : n.name;
+}
+
+function tagNamesForAutofill(
+  keys: string[],
+  tagOptions: { key: string; tag: string }[],
+  tagLogic?: string,
+): string {
+  const picked = keys
+    .map((k) => tagOptions.find((x) => x.key === k))
+    .filter(Boolean) as { key: string; tag: string }[];
+  if (!picked.length) return '';
+  const joiner = tagLogic === 'and' ? '∩' : '∪';
+  return picked.length === 1 ? picked[0].tag : picked.map((x) => x.tag).join(joiner);
+}
+
+/** 排除：保留用户下拉选择；合并/交集仍由连线推导 */
+function applySetOpFromEdges(
+  node: CanvasNode,
+  allNodes: CanvasNode[],
+  allEdges: CanvasEdge[],
+): CanvasNode {
+  if (!isSetOpNodeName(node.name)) return node;
+  const inbound = inboundAudienceNodes(node.id, allNodes, allEdges);
+  if (node.name === '排除') {
+    const limited = inbound.slice(0, 2);
+    const idSet = new Set(limited.map((n) => n.id));
+    let baseId = String(node.meta?.setOpBaseId || '');
+    let excludeId = String(node.meta?.setOpExcludeIds || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)[0] || '';
+    if (baseId && !idSet.has(baseId)) baseId = '';
+    if (excludeId && !idSet.has(excludeId)) excludeId = '';
+    if (!baseId && !excludeId && limited.length >= 1) {
+      baseId = limited[0].id;
+      if (limited[1]) excludeId = limited[1].id;
+    } else if (baseId && !excludeId && limited.length === 2) {
+      excludeId = limited.find((n) => n.id !== baseId)?.id || '';
+    } else if (!baseId && excludeId && limited.length === 2) {
+      baseId = limited.find((n) => n.id !== excludeId)?.id || '';
+    }
+    const base = limited.find((n) => n.id === baseId);
+    const ex = limited.find((n) => n.id === excludeId);
+    const meta = {
+      ...node.meta,
+      setOpBaseId: base?.id || '',
+      setOpBaseLabel: base ? audienceShortLabel(base) : '',
+      setOpExcludeIds: ex?.id || '',
+      setOpExcludeLabels: ex ? audienceShortLabel(ex) : '',
+    };
+    const next = { ...node, meta };
+    return { ...next, config: formatSetOpConfig(next) };
+  }
+  const meta = {
+    ...node.meta,
+    setOpSourceIds: inbound.map((n) => n.id).join(','),
+    setOpSourceLabels: inbound.map(audienceShortLabel).join('、'),
+  };
+  const next = { ...node, meta };
+  return { ...next, config: formatSetOpConfig(next) };
+}
+
 function formatNodeCardDesc(node: CanvasNode): string {
   const raw = String(node.config || '').trim();
+  if (isBranchStubNode(node)) return '';
   if (node.name === '选人' || node.type === '人群') {
-    const source = node.meta?.audienceSource || 'crowd';
-    if (source === 'tag') {
-      const tagRaw = String(node.meta?.tagName || raw || '')
-        .replace(/^人群标签[：:·]\s*/, '')
-        .replace(/（[^）]*）\s*$/, '')
-        .trim();
-      if (!tagRaw || tagRaw.startsWith('请选择')) return raw || '请选择人群标签';
-      return `人群标签：${tagRaw}`;
+    const custom = String(node.meta?.audienceNodeName || '').trim();
+    if (custom) return custom;
+    const source = node.meta?.audienceSource || 'tag';
+    if (source === 'rule') {
+      return hasAnyDimCondition(parseAudienceRuleConditions(node.meta))
+        ? '按维度筛选人'
+        : '请配置维度筛选';
     }
-    let crowdRaw = String(node.meta?.crowdName || raw || '')
-      .replace(/^目标人群\s*[：:·]\s*/, '')
-      .replace(/（[^）]*）\s*$/, '')
-      .trim();
-    if (crowdRaw.includes('·')) {
-      crowdRaw = crowdRaw.split('·').slice(1).join('·').trim() || crowdRaw;
-    }
-    if (!crowdRaw || crowdRaw.startsWith('请选择')) return raw || '请选择目标人群';
-    return `目标人群：${crowdRaw}`;
+    return raw || '请填写节点名称';
+  }
+  if (isSetOpNodeName(node.name)) {
+    return formatSetOpConfig(node);
+  }
+  if (node.name === '拆分') {
+    return formatSplitConfig(node.meta);
+  }
+  if (node.name === '去重' || node.name === '排重') {
+    return formatPriorityDedupeConfig(node.meta);
   }
   if (node.name === '发短信') {
     return formatSmsConfig(node.meta);
@@ -631,30 +897,30 @@ function formatNodeCardDesc(node: CanvasNode): string {
   return raw;
 }
 
-/** 可选短信模板库（选中后展示正文） */
-const SMS_LIBRARY_TEMPLATES: Record<string, { name: string; content: string }> = {
-  A: {
-    name: '模板A',
-    content:
-      '【文旅惠】中秋快乐！团圆月饼礼盒限时满减，精选中秋伴手礼打开小程序立即选购。拒收请回复 R',
-  },
-  B: {
-    name: '模板B',
-    content:
-      '【文旅惠】中秋佳节至，会员专享月饼券已到账，到店/小程序核销享优惠。详情见活动页。拒收请回复 R',
-  },
-};
-
 function formatCouponConfig(meta?: Record<string, string>) {
-  const name = meta?.couponName || '优惠券';
-  const center = meta?.couponCenter ? `·${meta.couponCenter}` : '';
+  const names = String(meta?.couponNames || meta?.couponName || '')
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const n = meta?.couponCount || '1';
-  return `发券${center}·${name} ×${n}`;
+  if (!names.length) return '请选择优惠券';
+  if (names.length === 1) return `发券·${names[0]} ×${n}`;
+  return `发券·${names[0]}等${names.length}种 ×${n}`;
+}
+
+function selectedCouponIds(meta?: Record<string, string>): string[] {
+  const raw = String(meta?.couponIds || meta?.couponId || '')
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...new Set(raw)];
 }
 
 type ToolboxItem = {
   key: string;
   name: string;
+  /** 工具栏展示名（可与节点 name 不同） */
+  displayName?: string;
   type: string;
   icon: React.ReactNode;
   color: string;
@@ -664,7 +930,7 @@ type ToolboxItem = {
 const TOOLBOX: { key: string; label: string; items: ToolboxItem[] }[] = [
   {
     key: 'audience',
-    label: '选人',
+    label: '目标人群',
     items: [
       {
         key: 'pick',
@@ -672,7 +938,7 @@ const TOOLBOX: { key: string; label: string; items: ToolboxItem[] }[] = [
         type: '人群',
         icon: <ApartmentOutlined />,
         color: '#52c41a',
-        defaultConfig: '选择目标人群或人群标签',
+        defaultConfig: '请填写节点名称',
       },
     ],
   },
@@ -690,7 +956,7 @@ const TOOLBOX: { key: string; label: string; items: ToolboxItem[] }[] = [
       },
       {
         key: 'wecom',
-        name: '企微发消息',
+        name: WECOM_NODE_NAME,
         type: '触达',
         icon: <MessageOutlined />,
         color: '#f5222d',
@@ -735,14 +1001,6 @@ const TOOLBOX: { key: string; label: string; items: ToolboxItem[] }[] = [
         defaultConfig: '是否购买（到达时判定·任意订单）',
       },
       {
-        key: 'visit',
-        name: '是否访问',
-        type: '判断',
-        icon: <EyeOutlined />,
-        color: '#2f54eb',
-        defaultConfig: '是否访问（请配置用户行为）',
-      },
-      {
         key: 'random',
         name: '随机抽取',
         type: '处理',
@@ -752,18 +1010,50 @@ const TOOLBOX: { key: string; label: string; items: ToolboxItem[] }[] = [
       },
       {
         key: 'dedupe',
-        name: '排重',
+        name: '去重',
         type: '处理',
         icon: <FilterOutlined />,
         color: '#fa8c16',
-        defaultConfig: '按OneID去重',
+        defaultConfig: '请连接上游并设置排重优先级',
+      },
+      {
+        key: 'split',
+        name: '拆分',
+        type: '处理',
+        icon: <SplitCellsOutlined />,
+        color: '#13c2c2',
+        defaultConfig: '拆分组1 50% / 拆分组2 50%',
+      },
+      {
+        key: 'set_exclude',
+        name: '排除',
+        type: '处理',
+        icon: <DiffOutlined />,
+        color: '#fa8c16',
+        defaultConfig: '请配置：从谁排除谁（最多 2 个选人）',
+      },
+      {
+        key: 'set_union',
+        name: '合并',
+        type: '处理',
+        icon: <MergeCellsOutlined />,
+        color: '#13c2c2',
+        defaultConfig: '选人并集（连线）',
+      },
+      {
+        key: 'set_intersect',
+        name: '交集',
+        type: '处理',
+        icon: <ClusterOutlined />,
+        color: '#13c2c2',
+        defaultConfig: '选人交集（连线）',
       },
       { key: 'end', name: '结束', type: '结束', icon: <AimOutlined />, color: '#8c8c8c' },
     ],
   },
 ];
 
-/** 一期：选人 + 触达 + 等待/判断 + 排重/随机抽取/结束 */
+/** 一期：选人 + 触达 + 等待/判断 + 去重/集合运算/随机抽取/结束（链路已下线，改由触达名称分桶） */
 const TOOLBOX_PHASE1 = TOOLBOX;
 
 function formatRandomSampleConfig(meta?: Record<string, string>) {
@@ -776,131 +1066,31 @@ function formatRandomSampleConfig(meta?: Record<string, string>) {
   return `随机抽取 ${n} 人`;
 }
 
-function formatDedupeConfig(meta?: Record<string, string>, activityNameMap?: Record<string, string>) {
-  const parts: string[] = [];
-  if (meta?.oneIdDedupe !== 'false') {
-    parts.push('按OneID去重');
-  }
-  const excludeOn = meta?.excludeEnabled === 'true';
-  if (!excludeOn) {
-    return parts.join('；') || '待配置排重';
-  }
-  const scope = meta?.excludeScope || 'activity';
-  const channel =
-    meta?.channelScope === 'sms'
-      ? '仅短信'
-      : meta?.channelScope === 'wecom'
-        ? '仅企微'
-        : meta?.channelScope === 'mp_coupon'
-          ? '仅发券'
-          : meta?.channelScope === 'points'
-            ? '仅加积分'
-            : '全渠道';
-  if (scope === 'self_reached') {
-    parts.push(`排除本活动已触达（${channel}）`);
-  } else if (scope === 'days') {
-    const d = meta?.excludeDays || '7';
-    parts.push(`排除近 ${d} 天已触达（${channel}）`);
-  } else {
-    const ids = (meta?.excludeActivityIds || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!ids.length) {
-      parts.push(`排除已结束活动已触达（${channel}）`);
-    } else {
-      const names = ids.map((id) => activityNameMap?.[id] || id).slice(0, 2);
-      const more = ids.length > 2 ? ` 等${ids.length}个` : '';
-      parts.push(`排除「${names.join('、')}」${more}（${channel}）`);
-    }
-  }
-  return parts.join('；') || '待配置排重';
-}
+/** 问号备注：只写用户必须知道的短说明；规则细节进逻辑说明 */
+const DEDUPE_SCOPE_TIP = '至少连入 2 个上游后，拖动整行调整优先级（1 最高）。确定后右侧生成分支出口。';
 
-const DEDUPE_SCOPE_TIP = (
-  <div style={{ maxWidth: 320 }}>
-    <div style={{ marginBottom: 8 }}>
-      排重含两部分，可只开其一或同时开：人员去重（OneID）为勾选；排除已触达为可选项，不开启即不做触达排除。
-    </div>
-    <div style={{ marginBottom: 6 }}>
-      <b>按 OneID 去重</b>
-      ：选人结果里同一人多条时，按唯一标识合并为一人。
-    </div>
-    <div style={{ marginBottom: 6 }}>
-      <b>排除指定已结束活动已触达</b>
-      ：勾选已结束活动，去掉其中已被触达的人（第二波抽样常用）。
-    </div>
-    <div style={{ marginBottom: 6 }}>
-      <b>排除本活动内已触达</b>
-      ：同一旅程里前面已触达过的人，后面不再发。
-    </div>
-    <div>
-      <b>排除近 N 天已触达</b>
-      ：近 N 天内（可限定渠道）触达过的人排除（频控）。
-    </div>
-  </div>
-);
+const SPLIT_TIP = '各组占比合计须为 100%。确定后右侧生成分支出口。';
 
-const DEDUPE_ACTIVITY_TIP = (
-  <div style={{ maxWidth: 320 }}>
-    <div style={{ marginBottom: 8 }}>仅可选择状态为「已结束」的活动。</div>
-    <div>
-      <b>案例</b>
-      ：活动 A「全量会员关怀」已结束且触达 1
-      万人。新建活动 B 时，排除活动勾选 A，再随机抽取 2
-      万——即从剩余未触达人中再抽，避免与 A 重复打扰。
-    </div>
-  </div>
-);
+const EXCLUDE_TIP = '最多连入 2 个选人；在下方选择从谁排除谁。结果 = 左侧去掉右侧中的人。';
 
-const JUDGE_TIP = (
-  <div style={{ maxWidth: 320 }}>
-    <div style={{ marginBottom: 8 }}>
-      <b>判定时点</b>：到达本节点时立即判定，不另设观察窗口（避免与上游「等待」重复计时）。
-    </div>
-    <div>
-      推荐链路：触达 → 等待 N → 是否购买。等待期间产生的购买算「已购买」。
-    </div>
-  </div>
-);
+const JUDGE_TIP = '到达本节点时立即判定。上游「等待」期间产生的购买，算「已购买」。';
 
-const VISIT_TIP = (
-  <div style={{ maxWidth: 340 }}>
-    <div style={{ marginBottom: 8 }}>
-      <b>判定依据</b>
-      ：对齐人群标签「打标维度 · 用户行为」——选择行为动作后联动附属条件（浏览页面/加购商品等）。
-    </div>
-    <div>本节点不分支：判定完成后直连下游节点（无「已访问 / 未访问」出边）。</div>
-  </div>
-);
+const VISIT_TIP = '选择行为动作后会出现对应条件。本节点不分支，判定后直连下游。';
 
-const WAIT_TIP = (
-  <div style={{ maxWidth: 300 }}>
-    填 0 表示立即继续。等待期间用户可能已下单；下游「是否购买」在到达时判定，等待期内订单计入「已购买」。
-  </div>
-);
+const WAIT_TIP = '填 0 表示立即继续。等待期内的订单，下游「是否购买」仍算已购买。';
 
-const RANDOM_TIP = (
-  <div style={{ maxWidth: 300 }}>
-    建议链路：选人 → 排重 → 随机抽取 → 触达。抽取人数不超过上游剩余可触达人数（演示态不接真中台）。
-  </div>
-);
+const RANDOM_TIP = '抽取人数不超过上游剩余可触达人数。画布有多个触达时须填写触达名称。';
 
-const WECOM_TIP = (
-  <div style={{ maxWidth: 340 }}>
-    <div style={{ marginBottom: 8 }}>
-      <b>如何连通企微发消息</b>
-      ：正式环境需在「平台/系统」完成企业微信应用授权（客户联系权限），绑定企业
-      CorpID；执行本节点时由中台调用企微「客户联系 · 群发/单发」接口，而非小程序内直发。
-    </div>
-    <div style={{ marginBottom: 8 }}>
-      本节点配置：发送对象、消息类型与内容。Demo 不接真实企微，保存配置即可走审批与报告示意。
-    </div>
-    <div>
-      消息类型对齐企微能力：文本、图文链接、小程序卡片（需填写卡片标题与路径）。
-    </div>
-  </div>
-);
+const REACH_NAME_TIP = '用来区分不同触达批次；画布有多个触达时必填。同名也可以。';
+
+const SMS_MAX_SEND_TIP = '发送失败会再发、成功则停，最多按此次数。';
+
+const SMS_CONTENT_TIP =
+  '内容来自已通过审核的短信模板，此处只读；要改文案请到「系统管理 · 短信模板」重新审批。';
+
+const POINTS_TIP = '只有文旅惠平台有积分能力，其他平台无积分。';
+
+const WECOM_TIP = '经企微通道单独下发。可填触达名称，便于执行结果按名称分桶。';
 
 function LabelTip(props: { label: string; tip: React.ReactNode }) {
   return (
@@ -954,26 +1144,111 @@ function startNodeCode(id: string) {
   return String(200000000 + (n % 90000000));
 }
 
+/** 周期性执行：每日固定时刻（避开睡眠/扰民时段） */
+const PERIOD_EXEC_EARLIEST = '09:00';
+const PERIOD_EXEC_LATEST = '21:00';
+const PERIOD_EXEC_DEFAULT = '10:00';
+
+function parseHmToMinutes(hm?: string): number {
+  const m = String(hm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** 兼容旧画布 periodExecStart/End：优先 periodExecAt */
+function resolvePeriodExecAt(meta?: Record<string, string>) {
+  return (
+    String(meta?.periodExecAt || '').trim() ||
+    String(meta?.periodExecStart || '').trim() ||
+    PERIOD_EXEC_DEFAULT
+  );
+}
+
+function clampPeriodExecAt(at?: string) {
+  let t = at || PERIOD_EXEC_DEFAULT;
+  const earliest = parseHmToMinutes(PERIOD_EXEC_EARLIEST);
+  const latest = parseHmToMinutes(PERIOD_EXEC_LATEST);
+  const m = parseHmToMinutes(t);
+  if (m < 0 || m < earliest || m > latest) t = PERIOD_EXEC_DEFAULT;
+  return { periodExecAt: t };
+}
+
+/** TimePicker：禁用 09:00 前、21:00 后的小时 */
+function periodExecDisabledTime() {
+  return {
+    disabledHours: () => [
+      ...Array.from({ length: 9 }, (_, i) => i),
+      ...Array.from({ length: 3 }, (_, i) => 22 + i),
+    ],
+  };
+}
+
+function selectedAudienceCenters(meta?: Record<string, string>): string[] {
+  return String(meta?.audienceCenters || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Demo：按标签适用平台拆分人数；各平台人数之和可大于去重后总数（跨平台同一人只计一次） */
+function buildTagCountByCenter(total: number, centers: string[]): Record<string, number> {
+  if (!centers.length) return {};
+  if (centers.length === 1) return { [centers[0]]: total };
+  const weights = centers.map((_, i) => 10 + ((i * 7 + total) % 9));
+  const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+  // 略放大后再按权重分配，模拟跨平台重叠（如 50+70+23 > 123）
+  const inflated = Math.max(total + centers.length, Math.round(total * (1 + 0.15 * (centers.length - 1))));
+  const result: Record<string, number> = {};
+  let left = inflated;
+  centers.forEach((c, i) => {
+    if (i === centers.length - 1) {
+      result[c] = Math.max(1, left);
+      return;
+    }
+    const n = Math.max(1, Math.round((inflated * weights[i]) / wSum));
+    result[c] = n;
+    left -= n;
+  });
+  return result;
+}
+
+function displayTagCount(
+  t: { count: number; centers: string[]; countByCenter: Record<string, number> },
+  platformFilter: string,
+): number {
+  if (!platformFilter || platformFilter === '全部') return t.count;
+  if (!t.centers.includes(platformFilter)) return 0;
+  return t.countByCenter[platformFilter] ?? 0;
+}
+
+const PICK_AUDIENCE_TIP =
+  '多选人群标签时，右侧「且 / 或」表示取交集还是并集。平台选「全部」看标签总人数；选某一平台后，列表人数变为该平台人数。';
+
 function formatStartConfig(meta?: Record<string, string>) {
   const mode = meta?.execMode || 'immediate';
   if (mode === 'immediate') return '即时执行';
   if (mode === 'schedule') {
     return meta?.scheduleAt ? `定时执行 · ${meta.scheduleAt}` : '定时执行';
   }
+  const at = clampPeriodExecAt(resolvePeriodExecAt(meta)).periodExecAt;
   const period = meta?.periodType || 'day';
   if (period === 'day') {
-    return `周期性 · 每${meta?.dayEvery || '1'}天`;
+    return `周期性 · 每${meta?.dayEvery || '1'}天 · ${at}`;
   }
   if (period === 'week') {
-    return `周期性 · 每${meta?.weekEvery || '1'}周的${meta?.weekDay || '周一'}`;
+    return `周期性 · 每${meta?.weekEvery || '1'}周的${meta?.weekDay || '周一'} · ${at}`;
   }
   const monthMode = meta?.monthMode || 'day';
-  if (monthMode === 'day') return `周期性 · 每月第${meta?.monthDay || '1'}天`;
-  if (monthMode === 'lastDay') return `周期性 · 每月倒数第${meta?.monthLastDay || '1'}天`;
-  if (monthMode === 'nthWeekday') {
-    return `周期性 · 每月第${meta?.monthNth || '1'}个${meta?.monthWeekday || '周一'}`;
+  if (monthMode === 'day') {
+    return `周期性 · 每月第${meta?.monthDay || '1'}天 · ${at}`;
   }
-  return `周期性 · 每月倒数第${meta?.monthLastNth || '1'}个${meta?.monthLastWeekday || '周一'}`;
+  if (monthMode === 'lastDay') {
+    return `周期性 · 每月倒数第${meta?.monthLastDay || '1'}天 · ${at}`;
+  }
+  if (monthMode === 'nthWeekday') {
+    return `周期性 · 每月第${meta?.monthNth || '1'}个${meta?.monthWeekday || '周一'} · ${at}`;
+  }
+  return `周期性 · 每月倒数第${meta?.monthLastNth || '1'}个${meta?.monthLastWeekday || '周一'} · ${at}`;
 }
 
 const iconByType: Record<string, React.ReactNode> = {
@@ -1014,41 +1289,17 @@ function resolvedTargetSide(edge: CanvasEdge): PortSide {
   return edge.targetSide || 'left';
 }
 
-/** 某节点某一面是否已有连线（入/出均算占用） */
-function isPortOccupied(
-  edges: CanvasEdge[],
-  nodeId: string,
-  side: PortSide,
-  excludeEdgeId?: string,
-) {
-  return edges.some((e) => {
-    if (excludeEdgeId && e.id === excludeEdgeId) return false;
-    if (e.source === nodeId && resolvedSourceSide(e) === side) return true;
-    if (e.target === nodeId && resolvedTargetSide(e) === side) return true;
-    return false;
-  });
-}
-
-/** 在偏好基础上挑选两侧均空闲的锚点；无空闲则返回 null */
-function pickFreePortSides(
+/** 挑选连线锚点：同一锚点可连多条，优先用偏好面 */
+function pickPortSides(
   from: CanvasNode,
   to: CanvasNode,
-  edges: CanvasEdge[],
   preferred?: { sourceSide?: PortSide; targetSide?: PortSide },
-): { sourceSide: PortSide; targetSide: PortSide } | null {
+): { sourceSide: PortSide; targetSide: PortSide } {
   const auto = autoPortSides(from, to);
-  const sourcePref = preferred?.sourceSide || auto.sourceSide;
-  const targetPref = preferred?.targetSide || auto.targetSide;
-  const sourceOrder = [sourcePref, ...PORT_SIDES.filter((s) => s !== sourcePref)];
-  const targetOrder = [targetPref, ...PORT_SIDES.filter((s) => s !== targetPref)];
-  for (const sourceSide of sourceOrder) {
-    if (isPortOccupied(edges, from.id, sourceSide)) continue;
-    for (const targetSide of targetOrder) {
-      if (isPortOccupied(edges, to.id, targetSide)) continue;
-      return { sourceSide, targetSide };
-    }
-  }
-  return null;
+  return {
+    sourceSide: preferred?.sourceSide || auto.sourceSide,
+    targetSide: preferred?.targetSide || auto.targetSide,
+  };
 }
 
 const ActivityDesign: React.FC = () => {
@@ -1056,6 +1307,7 @@ const ActivityDesign: React.FC = () => {
   const { pathname } = useLocation();
   const { initialState } = useModel('@@initialState');
   const access = useAccess();
+  const { options: centerOptions } = useAllowedCenters();
   const CURRENT_USER = String(initialState?.currentUser?.username || 'demo');
   const canExecute = !!access.canActivityExecute;
   const isTemplate = pathname.includes('/crowd-marketing/template/');
@@ -1063,15 +1315,26 @@ const ActivityDesign: React.FC = () => {
   const dataRef = useRef(data);
   dataRef.current = data;
   const flowChangeRef = useRef<() => Promise<void>>(async () => {});
+  const designHydratedRef = useRef(false);
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(false);
   const [toolboxKeyword, setToolboxKeyword] = useState('');
   const [nodeKeyword, setNodeKeyword] = useState('');
   const [zoom, setZoom] = useState(100);
   const [pan, setPan] = useState({ x: 48, y: 48 });
   const [panning, setPanning] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [marquee, setMarquee] = useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  } | null>(null);
   const [nodes, setNodes] = useState<CanvasNode[]>([]);
   const [edges, setEdges] = useState<CanvasEdge[]>([]);
-  const [selectedId, setSelectedId] = useState<string>('');
+  /** 多选；末项为「主选中」（新增节点默认连到它） */
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectedId = selectedIds[selectedIds.length - 1] || '';
   const [selectedEdgeId, setSelectedEdgeId] = useState<string>('');
   const [configNode, setConfigNode] = useState<CanvasNode | null>(null);
   const [saveTplOpen, setSaveTplOpen] = useState(false);
@@ -1082,15 +1345,35 @@ const ActivityDesign: React.FC = () => {
     { id: string; name: string; count: number; catalog: string }[]
   >([]);
   const [tagOptions, setTagOptions] = useState<
-    { group: string; tag: string; count: number; key: string }[]
+    {
+      group: string;
+      tag: string;
+      count: number;
+      key: string;
+      centers: string[];
+      countByCenter: Record<string, number>;
+    }[]
   >([]);
   const [tagFilter, setTagFilter] = useState<'all' | 'recent' | 'fav'>('all');
+  /** 选人·人群标签：平台筛选（全部 | 单平台），影响列表展示人数 */
+  const [tagPlatformFilter, setTagPlatformFilter] = useState<string>('全部');
   const [audienceKeyword, setAudienceKeyword] = useState('');
-  const [activityOptions, setActivityOptions] = useState<
-    { id: string; name: string; status: string }[]
-  >([]);
   const [couponOptions, setCouponOptions] = useState<
-    { id: string; name: string; tip: string; center: string; type: string }[]
+    {
+      id: string;
+      name: string;
+      type: string;
+      validFrom: string;
+      validTo: string;
+      stock: number;
+      tip?: string;
+      center?: string;
+    }[]
+  >([]);
+  const [couponKeyword, setCouponKeyword] = useState('');
+  const [couponTypeFilter, setCouponTypeFilter] = useState<string>('全部');
+  const [smsTemplateOptions, setSmsTemplateOptions] = useState<
+    { label: string; value: string; content: string }[]
   >([]);
   const [linkPreview, setLinkPreview] = useState<{
     x1: number;
@@ -1102,11 +1385,9 @@ const ActivityDesign: React.FC = () => {
   const [testResult, setTestResult] = useState<TestRunResult | null>(null);
   const [testResultMode, setTestResultMode] = useState<'modal' | 'drawer'>('modal');
   const nodeDrag = useRef<{
-    id: string;
     startX: number;
     startY: number;
-    nodeX: number;
-    nodeY: number;
+    origins: { id: string; x: number; y: number }[];
   } | null>(null);
   const panDrag = useRef<{
     startX: number;
@@ -1114,7 +1395,11 @@ const ActivityDesign: React.FC = () => {
     origX: number;
     origY: number;
   } | null>(null);
+  const marqueeDrag = useRef<{ x0: number; y0: number } | null>(null);
+  const spaceHeldRef = useRef(false);
   const linkDrag = useRef<{ sourceId: string; sourceSide: PortSide } | null>(null);
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const canvasReadOnlyRef = useRef(false);
@@ -1127,14 +1412,17 @@ const ActivityDesign: React.FC = () => {
   edgesRef.current = edges;
 
   useEffect(() => {
+    designHydratedRef.current = false;
     setLoading(true);
     const url = isTemplate
       ? `/api/crowd-marketing/templates/local/${id}`
       : `/api/crowd-marketing/activities/${id}`;
     request(url)
-      .then((res) => {
-        setData(res.data);
-        const apiNodes: any[] = res.data?.nodes || [];
+      .then((res: any) => {
+        // 兼容 { data: detail } / 已解包 detail
+        const detail = res?.data?.nodes || res?.data?.name ? res.data : res?.nodes ? res : res?.data;
+        setData(detail);
+        const apiNodes: any[] = detail?.nodes || [];
         if (apiNodes.length) {
           const hasCoords = apiNodes.some((n) => typeof n.x === 'number' && typeof n.y === 'number');
           const mapped = hasCoords
@@ -1149,18 +1437,29 @@ const ActivityDesign: React.FC = () => {
               }))
             : applyJudgeBranchLayout(layoutFlowNodes(apiNodes));
           setNodes(mapped);
-          const apiEdges: CanvasEdge[] = Array.isArray(res.data?.edges) ? res.data.edges : [];
-          setEdges(apiEdges.length ? apiEdges : buildDefaultEdges(mapped));
-          setSelectedId(mapped[0]?.id || '');
+          // 已保存过的画布（含 edges: []）原样还原，绝不因空连线再自动串线
+          if (Array.isArray(detail?.edges)) {
+            setEdges(detail.edges as CanvasEdge[]);
+          } else {
+            setEdges(buildDefaultEdges(mapped));
+          }
+          setSelectedIds(mapped[0]?.id ? [mapped[0].id] : []);
         } else {
-          const start = { id: 'start', name: '开始', type: '开始', x: 120, y: 160 };
+          // 空白兜底：仅「开始」，其余由用户配置
+          const start = { id: 'n1', name: '开始', type: '开始', x: 120, y: 160 };
           setNodes([start]);
           setEdges([]);
-          setSelectedId(start.id);
+          setSelectedIds([start.id]);
         }
         setSelectedEdgeId('');
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        // 下一帧再允许自动保存，避免把初始加载当成编辑
+        window.setTimeout(() => {
+          designHydratedRef.current = true;
+        }, 0);
+      });
   }, [id, isTemplate]);
 
   useEffect(() => {
@@ -1180,55 +1479,120 @@ const ActivityDesign: React.FC = () => {
     );
     request('/api/tag-center/person-tags').then((res) => {
       setTagOptions(
-        (res?.data || []).map((t: { group: string; tag: string; count: number }) => ({
-          group: t.group,
-          tag: t.tag,
-          count: t.count || 0,
-          key: tagIdentity(t.group, t.tag),
-        })),
+        (res?.data || []).map(
+          (
+            t: { group: string; tag: string; count: number; centers?: string[] },
+            idx: number,
+          ) => {
+            const centers =
+              t.centers?.length
+                ? t.centers
+                : [MARKETING_CENTERS[idx % MARKETING_CENTERS.length]];
+            const count = t.count || 0;
+            return {
+              group: t.group,
+              tag: t.tag,
+              count,
+              key: tagIdentity(t.group, t.tag),
+              centers,
+              countByCenter: buildTagCountByCenter(count, centers),
+            };
+          },
+        ),
       );
     });
+    request('/api/system/sms-templates/approved')
+      .then((res) => {
+        const rows = Array.isArray(res?.data) ? res.data : [];
+        setSmsTemplateOptions(
+          rows.map((t: { id: string; name: string; preview?: string; content?: string }) => ({
+            value: t.id,
+            label: t.name,
+            content: t.preview || t.content || '',
+          })),
+        );
+      })
+      .catch(() => setSmsTemplateOptions([]));
   }, []);
 
   useEffect(() => {
     if (configNode?.type === '人群') {
       setAudienceKeyword('');
       setTagFilter('all');
+      const pf = configNode.meta?.tagPlatformFilter || '全部';
+      setTagPlatformFilter(pf);
+      if (
+        (configNode.meta?.audienceSource || 'tag') === 'tag' &&
+        !selectedAudienceCenters(configNode.meta).length &&
+        centerOptions.length
+      ) {
+        const centers =
+          pf !== '全部' ? pf : centerOptions.map((o) => o.value).join(',');
+        setConfigNode({
+          ...configNode,
+          meta: { ...configNode.meta, audienceCenters: centers, tagPlatformFilter: pf },
+        });
+      }
     }
-    if (configNode?.name === '排重') {
-      request('/api/crowd-marketing/activities', { params: { current: 1, pageSize: 200 } }).then(
-        (res) => {
-          setActivityOptions(
-            (res?.data || [])
-              .map((a: { id: string; name: string; status?: string }) => ({
-                id: a.id,
-                name: a.name,
-                status: a.status || '',
-              }))
-              .filter(
-                (a: { id: string; status: string }) => a.id !== id && a.status === '已结束',
-              ),
+    if (configNode?.name === '发短信') {
+      request('/api/system/sms-templates/approved')
+        .then((res) => {
+          const rows = Array.isArray(res?.data) ? res.data : [];
+          setSmsTemplateOptions(
+            rows.map((t: { id: string; name: string; preview?: string; content?: string }) => ({
+              value: t.id,
+              label: t.name,
+              content: t.preview || t.content || '',
+            })),
           );
-        },
-      );
+        })
+        .catch(() => setSmsTemplateOptions([]));
     }
     if (configNode?.name === '小程序发券' || configNode?.name === '发优惠券') {
-      const center =
-        configNode.meta?.couponCenter ||
-        String((dataRef.current?.centers || [])[0] || MARKETING_CENTERS[0]);
-      request('/api/crowd-marketing/coupons', { params: { center } }).then((res) => {
+      setCouponKeyword('');
+      setCouponTypeFilter('全部');
+      request('/api/crowd-marketing/coupons').then((res) => {
         setCouponOptions(res?.data || []);
       });
     }
-  }, [configNode?.id, configNode?.type, configNode?.name, id, configNode?.meta?.couponCenter]);
+  }, [configNode?.id, configNode?.type, configNode?.name, id]);
 
-  const activityNameMap = useMemo(() => {
-    const m: Record<string, string> = {};
-    activityOptions.forEach((a) => {
-      m[a.id] = a.name;
+  /** 集合节点：连线变化时自动推导选人1/选人2，无需下拉配置 */
+  useEffect(() => {
+    setNodes((prev) => {
+      let changed = false;
+      const next = prev.map((node) => {
+        if (!isSetOpNodeName(node.name)) return node;
+        const patched = applySetOpFromEdges(node, prev, edges);
+        if (
+          patched.config !== node.config ||
+          patched.meta?.setOpBaseId !== node.meta?.setOpBaseId ||
+          patched.meta?.setOpExcludeIds !== node.meta?.setOpExcludeIds ||
+          patched.meta?.setOpSourceIds !== node.meta?.setOpSourceIds ||
+          patched.meta?.setOpBaseLabel !== node.meta?.setOpBaseLabel ||
+          patched.meta?.setOpExcludeLabels !== node.meta?.setOpExcludeLabels ||
+          patched.meta?.setOpSourceLabels !== node.meta?.setOpSourceLabels
+        ) {
+          changed = true;
+          return patched;
+        }
+        return node;
+      });
+      return changed ? next : prev;
     });
-    return m;
-  }, [activityOptions]);
+  }, [edges]);
+
+  const filteredCouponOptions = useMemo(() => {
+    const k = couponKeyword.trim();
+    let list = couponOptions;
+    if (couponTypeFilter && couponTypeFilter !== '全部') {
+      list = list.filter((c) => c.type === couponTypeFilter);
+    }
+    if (k) {
+      list = list.filter((c) => c.id.includes(k) || c.name.includes(k));
+    }
+    return list;
+  }, [couponOptions, couponKeyword, couponTypeFilter]);
 
   const filteredTagOptions = useMemo(() => {
     const k = audienceKeyword.trim();
@@ -1240,11 +1604,14 @@ const ActivityDesign: React.FC = () => {
           : new Set(getRecentTagKeys(CURRENT_USER));
       list = list.filter((t) => keys.has(t.key));
     }
+    if (tagPlatformFilter && tagPlatformFilter !== '全部') {
+      list = list.filter((t) => t.centers.includes(tagPlatformFilter));
+    }
     if (k) {
       list = list.filter((t) => t.group.includes(k) || t.tag.includes(k));
     }
     return list;
-  }, [tagOptions, tagFilter, CURRENT_USER, audienceKeyword]);
+  }, [tagOptions, tagFilter, CURRENT_USER, audienceKeyword, tagPlatformFilter]);
 
   const tagGroupsForPick = useMemo(() => {
     const map = new Map<string, typeof filteredTagOptions>();
@@ -1280,7 +1647,11 @@ const ActivityDesign: React.FC = () => {
     return TOOLBOX_PHASE1.map((group) => ({
       ...group,
       items: group.items.filter(
-        (item) => !k || item.name.includes(k) || item.type.includes(k),
+        (item) =>
+          !k ||
+          item.name.includes(k) ||
+          (item.displayName || '').includes(k) ||
+          item.type.includes(k),
       ),
     })).filter((g) => g.items.length);
   }, [toolboxKeyword]);
@@ -1325,37 +1696,57 @@ const ActivityDesign: React.FC = () => {
       const used = new Set(outs.map((e) => e.label).filter(Boolean));
       label = JUDGE_BRANCH_LABELS.find((l) => !used.has(l)) || JUDGE_BRANCH_LABELS[outs.length];
     }
+    if (isSplitNode(sourceNode)) {
+      const groups = parseSplitGroups(sourceNode.meta);
+      const outs = edgesRef.current.filter((e) => e.source === source);
+      if (!groups.length) {
+        message.warning('请先配置拆分组');
+        return false;
+      }
+      if (outs.length >= groups.length) {
+        message.warning(`「拆分」最多 ${groups.length} 条出边（与拆分组数一致）`);
+        return false;
+      }
+      // 拆分/去重出边不在连线上挂名称
+    }
+    if (isPriorityDedupeNode(sourceNode)) {
+      const rows = parseDedupePriority(sourceNode.meta);
+      const outs = edgesRef.current.filter((e) => e.source === source);
+      if (rows.length < 2) {
+        message.warning('请先设置排重优先级');
+        return false;
+      }
+      if (outs.length >= rows.length) {
+        message.warning(`「去重」最多 ${rows.length} 条出边`);
+        return false;
+      }
+    }
+    if (targetNode.name === '排除' && isAudienceNode(sourceNode)) {
+      const inbound = inboundAudienceNodes(target, nodesRef.current, edgesRef.current);
+      if (inbound.length >= 2) {
+        message.warning('「排除」最多连接 2 个选人节点');
+        return false;
+      }
+    }
 
-    // 指定锚点：该面必须空闲；未指定则自动挑空闲面
-    let sourceSide: PortSide | undefined = sides?.sourceSide;
-    let targetSide: PortSide | undefined = sides?.targetSide;
-    if (sourceSide && isPortOccupied(edgesRef.current, source, sourceSide)) {
-      message.warning('该锚点已有连线，请换一个面');
+    // 同一锚点可连多条；未指定面时按相对位置自动选
+    const picked = pickPortSides(sourceNode, targetNode, {
+      sourceSide: sides?.sourceSide,
+      targetSide: sides?.targetSide,
+    });
+    const sourceSide = picked.sourceSide;
+    const targetSide = picked.targetSide;
+    const dup = edgesRef.current.some(
+      (e) =>
+        e.source === source &&
+        e.target === target &&
+        resolvedSourceSide(e) === sourceSide &&
+        resolvedTargetSide(e) === targetSide &&
+        (e.label || '') === (label || ''),
+    );
+    if (dup) {
+      message.warning('相同连线已存在');
       return false;
-    }
-    if (targetSide && isPortOccupied(edgesRef.current, target, targetSide)) {
-      // 落点面已被占用时，尝试同节点其它空闲面
-      const fallback = pickFreePortSides(sourceNode, targetNode, edgesRef.current, {
-        sourceSide,
-        targetSide,
-      });
-      if (!fallback || (sourceSide && fallback.sourceSide !== sourceSide)) {
-        message.warning('目标锚点已有连线，请换一个面');
-        return false;
-      }
-      targetSide = fallback.targetSide;
-    }
-    if (!sourceSide || !targetSide) {
-      const picked = pickFreePortSides(sourceNode, targetNode, edgesRef.current, {
-        sourceSide,
-        targetSide,
-      });
-      if (!picked) {
-        message.warning('节点锚点已满，无法再连线');
-        return false;
-      }
-      sourceSide = picked.sourceSide;
-      targetSide = picked.targetSide;
     }
 
     const edge: CanvasEdge = {
@@ -1390,22 +1781,28 @@ const ActivityDesign: React.FC = () => {
         (viewH / 2 - pan.y) / scale - 46 + (Math.random() - 0.5) * 60,
       config: item.defaultConfig || '待配置',
       ...(item.key === 'sms'
-        ? {
-            meta: {
-              smsChannel: 'normal',
-              smsFreqMode: 'slot',
-              smsFreqStart: '09:00',
-              smsFreqEnd: '21:00',
-              smsFreqAt: '10:00',
-              smsTemplateKey: 'A',
-              smsContent: SMS_LIBRARY_TEMPLATES.A.content,
-              smsPublishAt: '',
-            },
-            config: formatSmsConfig({
-              smsTemplateKey: 'A',
-              smsContent: SMS_LIBRARY_TEMPLATES.A.content,
-            }),
-          }
+        ? (() => {
+            const seed =
+              smsTemplateOptions[0] ||
+              (() => {
+                const e = resolveSmsLibraryEntry('A');
+                return e
+                  ? { value: e.id, label: e.name, content: e.content }
+                  : { value: '', label: '', content: '' };
+              })();
+            return {
+              meta: {
+                smsChannel: 'normal',
+                smsTemplateKey: seed.value || 'A',
+                smsContent: seed.content,
+                smsMaxSend: '2',
+              },
+              config: formatSmsConfig({
+                smsTemplateKey: seed.value || 'A',
+                smsContent: seed.content,
+              }),
+            };
+          })()
         : item.key === 'wecom'
           ? {
               meta: {
@@ -1418,19 +1815,20 @@ const ActivityDesign: React.FC = () => {
           : item.key === 'mp_coupon'
             ? {
                 meta: {
-                  couponCenter: String(
-                    (dataRef.current?.centers || [])[0] || MARKETING_CENTERS[0],
-                  ),
                   couponId: '',
+                  couponIds: '',
                   couponName: '',
+                  couponNames: '',
                   couponCount: '1',
                 },
                 config: '请选择优惠券',
               }
         : item.key === 'points'
           ? {
-              meta: { points: '100', pointsRewardType: 'member_points' },
-              config: '赠送 100 积分',
+              meta: {
+                points: String(Math.min(100, getPointsMax())),
+              },
+              config: `赠送 ${Math.min(100, getPointsMax())} 积分`,
             }
           : item.key === 'wait'
             ? {
@@ -1444,15 +1842,6 @@ const ActivityDesign: React.FC = () => {
                   },
                   config: '是否购买（到达时判定·任意订单）',
                 }
-              : item.key === 'visit'
-                ? {
-                    meta: {
-                      visitBehaviorActions: '浏览',
-                    },
-                    config: formatVisitConfig({
-                      visitBehaviorActions: '浏览',
-                    }),
-                  }
             : item.key === 'random'
             ? {
                 meta: { sampleMode: 'count', sampleSize: '10000' },
@@ -1460,23 +1849,44 @@ const ActivityDesign: React.FC = () => {
               }
               : item.key === 'dedupe'
               ? {
-                  meta: {
-                    oneIdDedupe: 'true',
-                    excludeEnabled: 'false',
-                    excludeScope: 'activity',
-                    channelScope: 'all',
-                  },
-                  config: '按OneID去重',
+                  meta: { dedupePriorityJson: '[]' },
+                  config: '请连接上游并设置排重优先级',
                 }
-              : item.key === 'end'
-                ? { config: '旅程结束' }
-                : {}),
+              : item.key === 'split'
+                ? (() => {
+                    const groups = defaultSplitGroups();
+                    const meta = { splitGroupsJson: JSON.stringify(groups) };
+                    return { meta, config: formatSplitConfig(meta) };
+                  })()
+              : item.key === 'set_exclude'
+                ? {
+                    meta: {
+                      setOpBaseId: '',
+                      setOpBaseLabel: '',
+                      setOpExcludeIds: '',
+                      setOpExcludeLabels: '',
+                    },
+                    config: '请配置：从谁排除谁（最多 2 个选人）',
+                  }
+                : item.key === 'set_union'
+                  ? {
+                      meta: { setOpSourceIds: '', setOpSourceLabels: '' },
+                      config: '请将至少 2 个选人连入本节点',
+                    }
+                  : item.key === 'set_intersect'
+                    ? {
+                        meta: { setOpSourceIds: '', setOpSourceLabels: '' },
+                        config: '请将至少 2 个选人连入本节点',
+                      }
+                    : item.key === 'end'
+                      ? { config: '旅程结束' }
+                      : {}),
     };
     setNodes((prev) => [...prev, next]);
     if (selectedId && selectedId !== nid) {
       addEdge(selectedId, nid);
     }
-    setSelectedId(nid);
+    setSelectedIds([nid]);
     setSelectedEdgeId('');
     message.success(`已添加节点「${item.name}」${selectedId ? '并连到当前选中节点' : ''}（演示）`);
     void flowChangeRef.current();
@@ -1484,21 +1894,33 @@ const ActivityDesign: React.FC = () => {
 
   const deleteNode = (nodeId?: string) => {
     if (!guardEditable('删除节点')) return;
-    const targetId = nodeId || selectedId;
-    if (!targetId) {
+    const ids = nodeId ? [nodeId] : selectedIdsRef.current;
+    if (!ids.length) {
       message.warning('请先选中要删除的节点');
       return;
     }
-    const target = nodes.find((n) => n.id === targetId);
-    if (!target) return;
-    if (target.type === '开始') {
-      message.warning('开始节点不可删除');
+    const removeIds = new Set<string>();
+    let skippedStart = false;
+    ids.forEach((tid) => {
+      const target = nodesRef.current.find((n) => n.id === tid);
+      if (!target) return;
+      if (target.type === '开始') {
+        skippedStart = true;
+        return;
+      }
+      cascadeBranchStubIds(tid, nodesRef.current).forEach((id) => removeIds.add(id));
+    });
+    if (!removeIds.size) {
+      if (skippedStart) message.warning('开始节点不可删除');
       return;
     }
-    setNodes((prev) => prev.filter((n) => n.id !== targetId));
-    setEdges((prev) => prev.filter((e) => e.source !== targetId && e.target !== targetId));
-    if (selectedId === targetId) setSelectedId('');
-    message.success(`已删除节点「${target.name}」`);
+    setNodes((prev) => prev.filter((n) => !removeIds.has(n.id)));
+    setEdges((prev) =>
+      prev.filter((e) => !removeIds.has(e.source) && !removeIds.has(e.target)),
+    );
+    setSelectedIds((prev) => prev.filter((id) => !removeIds.has(id)));
+    const n = removeIds.size;
+    message.success(n > 1 ? `已删除 ${n} 个节点` : '已删除节点');
     void flowChangeRef.current();
   };
 
@@ -1544,14 +1966,31 @@ const ActivityDesign: React.FC = () => {
     if ((e.target as HTMLElement).closest('.canvas-port')) return;
     e.stopPropagation();
     e.preventDefault();
-    setSelectedId(node.id);
+    // 按住空格时优先拖动画布，不拖节点
+    if (spaceHeldRef.current) {
+      setPanning(true);
+      panDrag.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: panRef.current.x,
+        origY: panRef.current.y,
+      };
+      return;
+    }
     setSelectedEdgeId('');
+    const already = selectedIdsRef.current.includes(node.id);
+    const nextIds = already ? selectedIdsRef.current : [node.id];
+    if (!already) setSelectedIds([node.id]);
+    const origins = nextIds
+      .map((id) => {
+        const n = nodesRef.current.find((x) => x.id === id);
+        return n ? { id: n.id, x: n.x, y: n.y } : null;
+      })
+      .filter(Boolean) as { id: string; x: number; y: number }[];
     nodeDrag.current = {
-      id: node.id,
       startX: e.clientX,
       startY: e.clientY,
-      nodeX: node.x,
-      nodeY: node.y,
+      origins: origins.length ? origins : [{ id: node.id, x: node.x, y: node.y }],
     };
   };
 
@@ -1562,11 +2001,7 @@ const ActivityDesign: React.FC = () => {
       message.warning(`当前状态「${data?.status}」画布只读，不可连线`);
       return;
     }
-    if (isPortOccupied(edgesRef.current, node.id, side)) {
-      message.warning('该锚点已有连线，请换一个面或先删除原连线');
-      return;
-    }
-    setSelectedId(node.id);
+    setSelectedIds([node.id]);
     setSelectedEdgeId('');
     const from = portPoint(node, side);
     linkDrag.current = { sourceId: node.id, sourceSide: side };
@@ -1576,15 +2011,25 @@ const ActivityDesign: React.FC = () => {
   const onStageMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
     if ((e.target as HTMLElement).closest('.canvas-node, .canvas-edge-hit')) return;
-    setSelectedId('');
     setSelectedEdgeId('');
-    setPanning(true);
-    panDrag.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
-    };
+    // 按住空格（或中键）拖动画布；否则框选
+    if (spaceHeldRef.current || e.button === 1) {
+      e.preventDefault();
+      setSelectedIds([]);
+      setPanning(true);
+      panDrag.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: pan.x,
+        origY: pan.y,
+      };
+      return;
+    }
+    if (e.button !== 0) return;
+    const world = clientToWorld(e.clientX, e.clientY);
+    setSelectedIds([]);
+    marqueeDrag.current = { x0: world.x, y0: world.y };
+    setMarquee({ x0: world.x, y0: world.y, x1: world.x, y1: world.y });
   };
 
   useEffect(() => {
@@ -1601,9 +2046,12 @@ const ActivityDesign: React.FC = () => {
         const scale = zoomRef.current / 100;
         const dx = (e.clientX - nodeDrag.current.startX) / scale;
         const dy = (e.clientY - nodeDrag.current.startY) / scale;
-        const { id, nodeX, nodeY } = nodeDrag.current;
+        const originMap = new Map(nodeDrag.current.origins.map((o) => [o.id, o]));
         setNodes((prev) =>
-          prev.map((n) => (n.id === id ? { ...n, x: nodeX + dx, y: nodeY + dy } : n)),
+          prev.map((n) => {
+            const o = originMap.get(n.id);
+            return o ? { ...n, x: o.x + dx, y: o.y + dy } : n;
+          }),
         );
         return;
       }
@@ -1611,6 +2059,16 @@ const ActivityDesign: React.FC = () => {
         setPan({
           x: panDrag.current.origX + (e.clientX - panDrag.current.startX),
           y: panDrag.current.origY + (e.clientY - panDrag.current.startY),
+        });
+        return;
+      }
+      if (marqueeDrag.current) {
+        const world = clientToWorld(e.clientX, e.clientY);
+        setMarquee({
+          x0: marqueeDrag.current.x0,
+          y0: marqueeDrag.current.y0,
+          x1: world.x,
+          y1: world.y,
         });
       }
     };
@@ -1634,8 +2092,27 @@ const ActivityDesign: React.FC = () => {
         linkDrag.current = null;
         setLinkPreview(null);
       }
+      if (marqueeDrag.current) {
+        const world = clientToWorld(e.clientX, e.clientY);
+        const left = Math.min(marqueeDrag.current.x0, world.x);
+        const right = Math.max(marqueeDrag.current.x0, world.x);
+        const top = Math.min(marqueeDrag.current.y0, world.y);
+        const bottom = Math.max(marqueeDrag.current.y0, world.y);
+        const hit =
+          right - left < 4 && bottom - top < 4
+            ? []
+            : nodesRef.current
+                .filter((n) => {
+                  const { w, h } = nodeSize(n);
+                  return n.x + w >= left && n.x <= right && n.y + h >= top && n.y <= bottom;
+                })
+                .map((n) => n.id);
+        setSelectedIds(hit);
+      }
       nodeDrag.current = null;
       panDrag.current = null;
+      marqueeDrag.current = null;
+      setMarquee(null);
       setPanning(false);
     };
     window.addEventListener('mousemove', onMove);
@@ -1666,21 +2143,51 @@ const ActivityDesign: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'Space' || e.key === ' ') {
+        if (!e.repeat) {
+          e.preventDefault();
+          spaceHeldRef.current = true;
+          setSpaceHeld(true);
+        } else {
+          e.preventDefault();
+        }
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (selectedEdgeId) {
           deleteEdge(selectedEdgeId);
-        } else if (selectedId) {
-          deleteNode(selectedId);
+        } else if (selectedIdsRef.current.length) {
+          deleteNode();
         }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, selectedEdgeId, nodes]);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === ' ') {
+        spaceHeldRef.current = false;
+        setSpaceHeld(false);
+        panDrag.current = null;
+        setPanning(false);
+      }
+    };
+    const onBlur = () => {
+      spaceHeldRef.current = false;
+      setSpaceHeld(false);
+      setPanning(false);
+      panDrag.current = null;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [selectedEdgeId, nodes]);
 
   const edgeBounds = useMemo(() => {
     if (!nodes.length) {
@@ -1749,7 +2256,47 @@ const ActivityDesign: React.FC = () => {
     setInfoOpen(false);
   };
 
+  const persistDesignNow = async () => {
+    if (!id || canvasReadOnlyRef.current) return;
+    const payload = {
+      nodes: nodesRef.current.map((n) => ({
+        id: n.id,
+        name: n.name,
+        type: n.type,
+        config: n.config,
+        meta: n.meta,
+        x: n.x,
+        y: n.y,
+      })),
+      edges: edgesRef.current.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.label,
+        sourceSide: e.sourceSide,
+        targetSide: e.targetSide,
+      })),
+    };
+    const url = isTemplate
+      ? `/api/crowd-marketing/templates/local/${id}/design`
+      : `/api/crowd-marketing/activities/${id}/design`;
+    try {
+      await request(url, { method: 'PUT', data: payload });
+    } catch {
+      /* Demo：静默失败，不打断编辑 */
+    }
+  };
+
+  const schedulePersistDesign = () => {
+    if (!designHydratedRef.current || canvasReadOnlyRef.current) return;
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      void persistDesignNow();
+    }, 400);
+  };
+
   const invalidateIfNeeded = async () => {
+    await persistDesignNow();
     if (isTemplate || !id) return;
     const status = dataRef.current?.status;
     /** 正式执行后只读；仅「已通过」改流程作废审批 */
@@ -1765,10 +2312,30 @@ const ActivityDesign: React.FC = () => {
   };
   flowChangeRef.current = invalidateIfNeeded;
 
+  /** 编辑态实时保存：关画布再开保持节点位置、连线与锚点 */
+  useEffect(() => {
+    if (loading || canvasReadOnly) return;
+    schedulePersistDesign();
+    return () => {
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+        if (designHydratedRef.current && !canvasReadOnlyRef.current) {
+          void persistDesignNow();
+        }
+      }
+    };
+  }, [nodes, edges, loading, canvasReadOnly, id, isTemplate]);
+
   const handleSubmitApprove = async () => {
     if (!id) return;
     if (!['草稿', '已驳回'].includes(data?.status)) {
       message.warning(`当前状态「${data?.status || '-'}」不可提交审批`);
+      return;
+    }
+    const reachErr = validateMultiReachNames(nodes);
+    if (reachErr) {
+      message.warning(reachErr);
       return;
     }
     const res = await request<{ success: boolean; errorMessage?: string; data?: any }>(
@@ -1823,6 +2390,11 @@ const ActivityDesign: React.FC = () => {
   const handleTestRun = () => {
     if (isTemplate) {
       message.warning('模板画布仅支持编排，请在活动中测试执行');
+      return;
+    }
+    const reachErr = validateMultiReachNames(nodes);
+    if (reachErr) {
+      message.warning(reachErr);
       return;
     }
     const result = runCanvasTest(nodes, edges, crowdOptions, tagOptions);
@@ -1944,7 +2516,7 @@ const ActivityDesign: React.FC = () => {
           onMouseDown={(e) => {
             e.stopPropagation();
             setSelectedEdgeId(edge.id);
-            setSelectedId('');
+            setSelectedIds([]);
           }}
           onDoubleClick={(e) => {
             e.stopPropagation();
@@ -1959,7 +2531,7 @@ const ActivityDesign: React.FC = () => {
           markerEnd={selected ? 'url(#arrow-active)' : 'url(#arrow)'}
           style={{ pointerEvents: 'none' }}
         />
-        {edge.label ? (
+        {edge.label && isJudgeNode(from) ? (
           <g transform={`translate(${labelAt.x}, ${labelAt.y})`} style={{ pointerEvents: 'none' }}>
             <rect
               className="canvas-edge-label-bg"
@@ -2008,7 +2580,12 @@ const ActivityDesign: React.FC = () => {
       loading={loading}
       className={fullscreen ? 'activity-canvas-page is-fullscreen' : 'activity-canvas-page'}
       {...pageHeader({
-        title: isTemplate ? '模板设计' : '活动设计',
+        title: (
+          <PageLogicTitle
+            title={isTemplate ? '模板设计' : '活动设计'}
+            moduleId="activity-design"
+          />
+        ),
         backTo: isTemplate ? '/crowd-marketing/template/local' : '/crowd-marketing/activity',
         crumbs: isTemplate
           ? [
@@ -2049,7 +2626,7 @@ const ActivityDesign: React.FC = () => {
                 title={
                   canvasReadOnly
                     ? `当前状态「${data?.status}」画布只读：可查看流程与执行相关操作，不可改节点/连线`
-                    : '四边锚点均可拖出连线 ·「是否购买」出边自动标分支 ·「是否访问」直连下游 · Delete 删除 · 双击配置节点'
+                    : '按住空格拖动画布 · 拖拽空白处框选节点 · Delete 删除 · 锚点拖出连线 · 双击配置节点'
                 }
               >
                 <Button type="text" size="small" icon={<QuestionCircleOutlined />}>
@@ -2089,7 +2666,19 @@ const ActivityDesign: React.FC = () => {
               <Button type="text" size="small" icon={<RedoOutlined />} onClick={tip('恢复')}>
                 恢复
               </Button>
-              <Button type="text" size="small" onClick={tip('自动排版')}>
+              <Button
+                type="text"
+                size="small"
+                disabled={canvasReadOnly || !nodes.length}
+                onClick={() => {
+                  if (!guardEditable('自动排版')) return;
+                  const synced = autoLayoutByEdges(nodes, edges);
+                  setNodes(synced.nodes);
+                  setEdges(synced.edges);
+                  message.success('已自动排版');
+                  void flowChangeRef.current();
+                }}
+              >
                 自动排版
               </Button>
               <Dropdown
@@ -2100,7 +2689,8 @@ const ActivityDesign: React.FC = () => {
                       label: '删除',
                       danger: true,
                       icon: <DeleteOutlined />,
-                      disabled: canvasReadOnly || (!selectedId && !selectedEdgeId),
+                      disabled:
+                        canvasReadOnly || (!selectedIds.length && !selectedEdgeId),
                       onClick: () => (selectedEdgeId ? deleteEdge() : deleteNode()),
                     },
                   ],
@@ -2252,7 +2842,7 @@ const ActivityDesign: React.FC = () => {
                         <span className="toolbox-icon" style={{ color: item.color }}>
                           {item.icon}
                         </span>
-                        <span>{item.name}</span>
+                        <span>{item.displayName || item.name}</span>
                       </button>
                     ))}
                   </div>
@@ -2263,8 +2853,8 @@ const ActivityDesign: React.FC = () => {
 
           <main
             className={`activity-canvas-stage${panning ? ' is-panning' : ''}${
-              linkPreview ? ' is-linking' : ''
-            }`}
+              spaceHeld && !panning ? ' is-space-ready' : ''
+            }${marquee ? ' is-marquee' : ''}${linkPreview ? ' is-linking' : ''}`}
             ref={canvasRef}
             onMouseDown={onStageMouseDown}
             style={{
@@ -2326,25 +2916,56 @@ const ActivityDesign: React.FC = () => {
                 </defs>
               </svg>
 
+              {marquee ? (
+                <div
+                  className="canvas-marquee"
+                  style={{
+                    left: Math.min(marquee.x0, marquee.x1),
+                    top: Math.min(marquee.y0, marquee.y1),
+                    width: Math.abs(marquee.x1 - marquee.x0),
+                    height: Math.abs(marquee.y1 - marquee.y0),
+                  }}
+                />
+              ) : null}
+
               {visibleNodes.map((node) => {
                 const isStart = node.type === '开始';
                 const color = colorByType[node.type] || '#1677ff';
+                const isSelected = selectedIds.includes(node.id);
                 return (
                   <div
                     key={node.id}
-                    className={`canvas-node ${selectedId === node.id ? 'is-selected' : ''} ${
+                    className={`canvas-node ${isSelected ? 'is-selected' : ''} ${
                       isStart ? 'is-start' : ''
                     }`}
                     style={{ left: node.x, top: node.y, ['--node-color' as string]: color }}
                     onMouseDown={(e) => onNodeMouseDown(e, node)}
                     onDoubleClick={() => {
+                      if (isBranchStubNode(node)) {
+                        message.info('分支出口节点，请配置上游的拆分/去重节点');
+                        return;
+                      }
                       if (canvasReadOnly) {
                         message.info(`当前状态「${data?.status}」只读，可查看节点配置但不可保存修改`);
+                      }
+                      if (node.name === '加积分') {
+                        const maxPoints = getPointsMax();
+                        const raw = Number(node.meta?.points || '100');
+                        const points = String(
+                          Math.min(maxPoints, Math.max(1, Number.isFinite(raw) ? raw : 100)),
+                        );
+                        const nextMeta = { ...node.meta, points };
+                        setConfigNode({
+                          ...node,
+                          meta: nextMeta,
+                          config: formatPointsConfig(nextMeta),
+                        });
+                        return;
                       }
                       setConfigNode(node);
                     }}
                   >
-                    {!isStart && selectedId === node.id && !canvasReadOnly ? (
+                    {!isStart && isSelected && selectedIds.length === 1 && !canvasReadOnly ? (
                       <button
                         type="button"
                         className="canvas-node-delete"
@@ -2361,8 +2982,16 @@ const ActivityDesign: React.FC = () => {
                     <div className="canvas-node-icon">
                       {node.name === '随机抽取' ? (
                         <ThunderboltOutlined />
-                      ) : node.name === '排重' ? (
+                      ) : node.name === '去重' || node.name === '排重' ? (
                         <FilterOutlined />
+                      ) : node.name === '拆分' ? (
+                        <SplitCellsOutlined />
+                      ) : node.name === '排除' ? (
+                        <DiffOutlined />
+                      ) : node.name === '合并' ? (
+                        <MergeCellsOutlined />
+                      ) : node.name === '交集' ? (
+                        <ClusterOutlined />
                       ) : (
                         iconByType[node.type] || <FormOutlined />
                       )}
@@ -2430,49 +3059,45 @@ const ActivityDesign: React.FC = () => {
       </div>
 
       <Modal
-        title={
-          configNode?.name === '排重' ? (
-            <Space size={6}>
-              <span>配置节点 · 排重</span>
-              <Tooltip title={DEDUPE_SCOPE_TIP} placement="bottomLeft">
-                <QuestionCircleOutlined
-                  style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, cursor: 'help' }}
-                />
-              </Tooltip>
+        title={(() => {
+          const logicId =
+            (configNode && NODE_LOGIC_IDS[configNode.name]) ||
+            (configNode?.type === '开始' ? 'canvas-node-start' : undefined) ||
+            (configNode?.type === '结束' ? 'canvas-node-end' : undefined);
+          const tip =
+            configNode?.name === '去重' || configNode?.name === '排重'
+              ? DEDUPE_SCOPE_TIP
+              : configNode?.name === '拆分'
+                ? SPLIT_TIP
+                : configNode?.name === '排除'
+                  ? EXCLUDE_TIP
+                  : isWecomNode(configNode?.name)
+                    ? WECOM_TIP
+                    : configNode?.name === '是否购买'
+                      ? JUDGE_TIP
+                      : configNode?.name === '是否访问'
+                        ? VISIT_TIP
+                        : configNode?.type === '人群' || configNode?.name === '选人'
+                          ? PICK_AUDIENCE_TIP
+                          : undefined;
+          const main =
+            configNode?.type === '开始'
+              ? `开始节点（节点代码：${startNodeCode(configNode.id)}）`
+              : `配置节点 · ${configNode?.name || ''}`;
+          return (
+            <Space size={6} wrap>
+              <span>{main}</span>
+              {tip ? (
+                <Tooltip title={tip} placement="bottomLeft">
+                  <QuestionCircleOutlined
+                    style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, cursor: 'help' }}
+                  />
+                </Tooltip>
+              ) : null}
+              {logicId ? <ModuleLogicButton moduleId={logicId} size="small" /> : null}
             </Space>
-          ) : configNode?.name === '企微发消息' ? (
-            <Space size={6}>
-              <span>配置节点 · 企微发消息</span>
-              <Tooltip title={WECOM_TIP} placement="bottomLeft">
-                <QuestionCircleOutlined
-                  style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, cursor: 'help' }}
-                />
-              </Tooltip>
-            </Space>
-          ) : configNode?.type === '开始' ? (
-            `开始节点（节点代码：${startNodeCode(configNode.id)}）`
-          ) : configNode?.name === '是否购买' ? (
-            <Space size={6}>
-              <span>配置节点 · 是否购买</span>
-              <Tooltip title={JUDGE_TIP} placement="bottomLeft">
-                <QuestionCircleOutlined
-                  style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, cursor: 'help' }}
-                />
-              </Tooltip>
-            </Space>
-          ) : configNode?.name === '是否访问' ? (
-            <Space size={6}>
-              <span>配置节点 · 是否访问</span>
-              <Tooltip title={VISIT_TIP} placement="bottomLeft">
-                <QuestionCircleOutlined
-                  style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, cursor: 'help' }}
-                />
-              </Tooltip>
-            </Space>
-          ) : (
-            `配置节点 · ${configNode?.name || ''}`
-          )
-        }
+          );
+        })()}
         open={!!configNode}
         onCancel={() => setConfigNode(null)}
         okText={canvasReadOnly ? '关闭' : '确定'}
@@ -2485,13 +3110,53 @@ const ActivityDesign: React.FC = () => {
               return;
             }
             if (configNode.type === '人群') {
-              const source = configNode.meta?.audienceSource || 'crowd';
-              if (source === 'crowd' && !configNode.meta?.crowdId) {
-                message.warning('请选择目标人群');
+              const nodeName = String(configNode.meta?.audienceNodeName || '').trim();
+              if (!nodeName) {
+                message.warning('请填写节点名称');
                 return;
               }
+              const nameDup = nodes.some(
+                (n) =>
+                  n.id !== configNode.id &&
+                  isAudienceNode(n) &&
+                  String(n.meta?.audienceNodeName || '').trim() === nodeName,
+              );
+              if (nameDup) {
+                message.warning('同一画布内选人节点名称不可重复');
+                return;
+              }
+              const source = configNode.meta?.audienceSource || 'tag';
               if (source === 'tag' && !selectedTagKeys(configNode.meta).length) {
                 message.warning('请至少选择一个人群标签（多选为并集）');
+                return;
+              }
+              if (source === 'rule') {
+                const cond = parseAudienceRuleConditions(configNode.meta);
+                if (!hasAnyDimCondition(cond)) {
+                  message.warning('请至少填写一个维度筛选条件');
+                  return;
+                }
+              }
+              if (!selectedAudienceCenters(configNode.meta).length) {
+                message.warning('请选择平台');
+                return;
+              }
+            }
+            if (isSetOpNodeName(configNode.name)) {
+              const synced = applySetOpFromEdges(configNode, nodes, edges);
+              Object.assign(configNode, synced);
+              const inbound = inboundAudienceNodes(configNode.id, nodes, edges);
+              if (configNode.name === '排除') {
+                if (inbound.length > 2) {
+                  message.warning('「排除」最多连接 2 个选人节点');
+                  return;
+                }
+                if (!configNode.meta?.setOpBaseId || !configNode.meta?.setOpExcludeIds) {
+                  message.warning('请配置「从谁排除谁」（需连入 2 个选人并选择双方）');
+                  return;
+                }
+              } else if (inbound.length < 2) {
+                message.warning(`请将至少 2 个选人连入「${configNode.name}」`);
                 return;
               }
             }
@@ -2501,25 +3166,8 @@ const ActivityDesign: React.FC = () => {
                 message.warning('请选择短信模板或填写模板内容');
                 return;
               }
-              if (!String(configNode.meta?.smsPublishAt || '').trim()) {
-                message.warning('请选择短信发布时间');
-                return;
-              }
-              const freqMode = configNode.meta?.smsFreqMode || 'slot';
-              if (freqMode === 'once') {
-                if (!String(configNode.meta?.smsFreqAt || '').trim()) {
-                  message.warning('请选择每天定点发送时刻');
-                  return;
-                }
-              } else if (
-                !String(configNode.meta?.smsFreqStart || '').trim() ||
-                !String(configNode.meta?.smsFreqEnd || '').trim()
-              ) {
-                message.warning('请选择每天发送时间段');
-                return;
-              }
             }
-            if (configNode.name === '企微发消息') {
+            if (isWecomNode(configNode.name)) {
               const msgType = configNode.meta?.wecomMsgType || 'text';
               if (msgType === 'miniprogram') {
                 if (!String(configNode.meta?.wecomMpTitle || '').trim()) {
@@ -2536,8 +3184,8 @@ const ActivityDesign: React.FC = () => {
               }
             }
             if (configNode.name === '小程序发券' || configNode.name === '发优惠券') {
-              if (!configNode.meta?.couponId) {
-                message.warning('请选择优惠券');
+              if (!selectedCouponIds(configNode.meta).length) {
+                message.warning('请勾选至少一张优惠券');
                 return;
               }
               const n = Number(configNode.meta?.couponCount || '1');
@@ -2565,6 +3213,22 @@ const ActivityDesign: React.FC = () => {
                   message.warning('请选择执行时间范围');
                   return;
                 }
+                const win = clampPeriodExecAt(resolvePeriodExecAt(configNode.meta));
+                const atM = parseHmToMinutes(win.periodExecAt);
+                if (
+                  atM < parseHmToMinutes(PERIOD_EXEC_EARLIEST) ||
+                  atM > parseHmToMinutes(PERIOD_EXEC_LATEST)
+                ) {
+                  message.warning(
+                    `每日执行时间须在 ${PERIOD_EXEC_EARLIEST}–${PERIOD_EXEC_LATEST} 内，避免睡眠时段向用户发短信`,
+                  );
+                  return;
+                }
+                /** 写回钳制后的固定时刻，防止脏数据落库 */
+                configNode.meta = {
+                  ...configNode.meta,
+                  ...win,
+                };
               }
             }
             if (configNode.type === '结束') {
@@ -2594,15 +3258,40 @@ const ActivityDesign: React.FC = () => {
               }
             }
             if (configNode.name === '加积分') {
-              if (!configNode.meta?.pointsRewardType) {
-                message.warning('请选择积分类型');
-                return;
-              }
               const n = Number(configNode.meta?.points);
+              const maxPoints = getPointsMax();
               if (!Number.isFinite(n) || n < 1) {
-                message.warning('请填写赠送数量（至少 1）');
+                message.warning('请填写积分数量（至少 1）');
                 return;
               }
+              if (n > maxPoints) {
+                message.warning(`积分数量不能超过系统上限 ${maxPoints}`);
+                return;
+              }
+            }
+            if (isReachNode(configNode)) {
+              const reachCount = nodes.filter(isReachNode).length;
+              const reachName = String(configNode.meta?.reachName || '').trim();
+              if (reachCount > 1 && !reachName) {
+                message.warning('画布存在多个触达节点时，须填写触达名称');
+                return;
+              }
+              const nextMeta = applyReachIdentity(configNode.meta, {
+                activityId: String(id || data?.id || 'draft'),
+                nodeId: configNode.id,
+                reachName,
+              });
+              if (configNode.name === '发短信') {
+                const maxSend = Number(nextMeta.smsMaxSend || '1');
+                if (!Number.isFinite(maxSend) || maxSend < 1 || maxSend > 10) {
+                  message.warning('发送次数请填写 1～10 的整数');
+                  return;
+                }
+                nextMeta.smsMaxSend = String(Math.floor(maxSend));
+              }
+              Object.assign(configNode, {
+                meta: nextMeta,
+              });
             }
             if (configNode.name === '随机抽取') {
               const mode = configNode.meta?.sampleMode || 'count';
@@ -2620,33 +3309,46 @@ const ActivityDesign: React.FC = () => {
                 }
               }
             }
-            if (configNode.name === '排重') {
-              const oneIdOn = configNode.meta?.oneIdDedupe !== 'false';
-              const excludeOn = configNode.meta?.excludeEnabled === 'true';
-              if (!oneIdOn && !excludeOn) {
-                message.warning('请至少开启「按 OneID 去重」或「排除已触达」');
+            if (configNode.name === '去重' || configNode.name === '排重') {
+              const inbound = inboundNodesForDedupe(configNode.id, nodes, edges);
+              if (inbound.length < 2) {
+                message.warning('请至少将 2 个上游节点连入「去重」后再设置优先级');
                 return;
               }
-              if (excludeOn) {
-                const scope = configNode.meta?.excludeScope || 'activity';
-                if (scope === 'activity') {
-                  const ids = (configNode.meta?.excludeActivityIds || '')
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                  if (!ids.length) {
-                    message.warning('请选择要排除的已结束活动');
-                    return;
-                  }
-                }
-                if (scope === 'days') {
-                  const d = Number(configNode.meta?.excludeDays);
-                  if (!Number.isFinite(d) || d < 1) {
-                    message.warning('请填写排除天数（至少 1）');
-                    return;
-                  }
-                }
+              const rows = mergeDedupePriorityRows(
+                parseDedupePriority(configNode.meta),
+                inbound.map((n) => ({
+                  id: n.id,
+                  type: n.type,
+                  label: audienceShortLabel(n),
+                })),
+              );
+              if (rows.some((r) => !String(r.outputName || '').trim())) {
+                message.warning('请填写每一行的输出显示名称');
+                return;
               }
+              configNode.meta = {
+                ...configNode.meta,
+                dedupePriorityJson: JSON.stringify(rows),
+              };
+              configNode.config = formatPriorityDedupeConfig(configNode.meta);
+            }
+            if (configNode.name === '拆分') {
+              const groups = parseSplitGroups(configNode.meta);
+              if (groups.length < 2) {
+                message.warning('请至少配置 2 个拆分组');
+                return;
+              }
+              if (groups.some((g) => !String(g.name || '').trim())) {
+                message.warning('请填写拆分组名称');
+                return;
+              }
+              const sum = splitRatioSum(groups);
+              if (Math.abs(sum - 100) > 0.009) {
+                message.warning('拆分组占比合计须为 100%');
+                return;
+              }
+              configNode.config = formatSplitConfig(configNode.meta);
             }
             const savedNode =
               configNode.type === '开始'
@@ -2671,167 +3373,250 @@ const ActivityDesign: React.FC = () => {
                       ),
                     }),
                   }
-                : configNode;
-            setNodes((prev) =>
-              prev.map((n) => (n.id === savedNode.id ? { ...n, ...savedNode } : n)),
-            );
+                : configNode.name === '选人' || configNode.type === '人群'
+                  ? {
+                      ...configNode,
+                      meta: {
+                        ...configNode.meta,
+                        audienceNodeName: String(
+                          configNode.meta?.audienceNodeName || '',
+                        ).trim(),
+                      },
+                      config:
+                        String(configNode.meta?.audienceNodeName || '').trim() ||
+                        configNode.config,
+                    }
+                  : configNode;
+            if (savedNode.name === '拆分' || isPriorityDedupeNode(savedNode)) {
+              const labels =
+                savedNode.name === '拆分'
+                  ? parseSplitGroups(savedNode.meta).map((g) => g.name)
+                  : parseDedupePriority(savedNode.meta).map(
+                      (r) => r.outputName || r.sourceName,
+                    );
+              const baseNodes = nodes.map((n) =>
+                n.id === savedNode.id ? { ...n, ...savedNode } : n,
+              );
+              const branched = syncLabeledBranchOuts(
+                savedNode.id,
+                labels,
+                baseNodes,
+                edges,
+              );
+              const synced = autoLayoutByEdges(
+                branched.nodes as CanvasNode[],
+                branched.edges as CanvasEdge[],
+              );
+              setNodes(synced.nodes);
+              setEdges(synced.edges);
+            } else {
+              setNodes((prev) =>
+                prev.map((n) => (n.id === savedNode.id ? { ...n, ...savedNode } : n)),
+              );
+            }
             message.success('已保存节点配置（演示）');
             void flowChangeRef.current();
           }
           setConfigNode(null);
         }}
         destroyOnHidden
-        width={configNode?.type === '开始' ? 720 : 640}
+        width={
+          configNode?.type === '开始' ||
+          (configNode?.type === '人群' && configNode.meta?.audienceSource === 'rule') ||
+          configNode?.name === '小程序发券' ||
+          configNode?.name === '发优惠券' ||
+          configNode?.name === '去重' ||
+          configNode?.name === '排重' ||
+          configNode?.name === '拆分'
+            ? 960
+            : 640
+        }
+        styles={
+          configNode?.type === '人群' || configNode?.name === '选人'
+            ? { body: { maxHeight: 'min(70vh, 560px)', overflowY: 'auto' } }
+            : undefined
+        }
       >
         {configNode?.type === '人群' ? (
           <Form layout="vertical">
+            <Form.Item label="节点名称" required>
+              <Input
+                maxLength={40}
+                showCount
+                placeholder="请填写节点名称"
+                disabled={canvasReadOnly}
+                value={configNode.meta?.audienceNodeName || ''}
+                onChange={(e) => {
+                  const audienceNodeName = e.target.value.slice(0, 40);
+                  setConfigNode({
+                    ...configNode,
+                    meta: { ...configNode.meta, audienceNodeName },
+                    config: audienceNodeName.trim() || configNode.config,
+                  });
+                }}
+              />
+            </Form.Item>
             <Form.Item label="选人来源" required>
               <Radio.Group
-                value={configNode.meta?.audienceSource || 'crowd'}
+                value={
+                  configNode.meta?.audienceSource === 'rule' ? 'rule' : 'tag'
+                }
                 onChange={(e) => {
                   const source = e.target.value as string;
                   setAudienceKeyword('');
+                  setTagPlatformFilter('全部');
+                  let config = '请选择人群标签';
+                  let meta = { ...configNode.meta, audienceSource: source };
+                  if (source === 'tag') {
+                    const autofill = tagNamesForAutofill(
+                      selectedTagKeys(configNode.meta),
+                      tagOptions,
+                      configNode.meta?.tagLogic,
+                    );
+                    if (autofill) {
+                      meta = { ...meta, audienceNodeName: autofill };
+                      config = autofill;
+                    } else {
+                      config = configNode.meta?.audienceNodeName || '请选择人群标签';
+                    }
+                    setTagFilter('all');
+                  } else if (source === 'rule') {
+                    config =
+                      String(configNode.meta?.audienceNodeName || '').trim() ||
+                      (hasAnyDimCondition(parseAudienceRuleConditions(configNode.meta))
+                        ? '按维度筛选人'
+                        : '请配置维度筛选');
+                    if (!meta.ruleConditionsJson) {
+                      meta = {
+                        ...meta,
+                        ruleConditionsJson: JSON.stringify(emptyTagRuleConditions()),
+                      };
+                    }
+                  }
                   setConfigNode({
                     ...configNode,
                     name: '选人',
-                    meta: {
-                      ...configNode.meta,
-                      audienceSource: source,
-                    },
-                    config:
-                      source === 'tag'
-                        ? configNode.meta?.tagName || '请选择人群标签'
-                        : configNode.meta?.crowdName
-                          ? `目标人群：${String(configNode.meta.crowdName)
-                              .replace(/^目标人群\s*[：:·]\s*/, '')
-                              .replace(/（[^）]*）\s*$/, '')
-                              .trim()}`
-                          : '请选择目标人群',
+                    meta,
+                    config,
                   });
-                  if (source === 'tag') setTagFilter('all');
                 }}
               >
-                <Radio value="crowd">目标人群</Radio>
                 <Radio value="tag">人群标签</Radio>
+                <Radio value="rule">按维度筛选人</Radio>
               </Radio.Group>
             </Form.Item>
-            <Form.Item style={{ marginBottom: 12 }}>
-              <Input.Search
-                allowClear
-                placeholder={
-                  (configNode.meta?.audienceSource || 'crowd') === 'crowd'
-                    ? '搜索分类 / 人群名称'
-                    : '搜索分类 / 标签名称'
-                }
-                value={audienceKeyword}
-                onChange={(e) => setAudienceKeyword(e.target.value)}
-              />
-            </Form.Item>
-            {(configNode.meta?.audienceSource || 'crowd') === 'crowd' ? (
-              <Form.Item
-                label="目标人群"
-                required
-                extra={
-                  configNode.meta?.crowdId
-                    ? `已选：${configNode.meta.crowdName || configNode.meta.crowdId}`
-                    : '点击下方条目选择'
-                }
-              >
+            {(configNode.meta?.audienceSource || 'tag') === 'tag' ? (
+              <>
+                <Form.Item label="平台" style={{ marginBottom: 12 }} required>
+                  <Select
+                    value={tagPlatformFilter}
+                    options={[
+                      { value: '全部', label: '全部' },
+                      ...centerOptions,
+                    ]}
+                    disabled={canvasReadOnly || !centerOptions.length}
+                    placeholder="请选择平台"
+                    onChange={(v: string) => {
+                      const next = v || '全部';
+                      setTagPlatformFilter(next);
+                      const audienceCenters =
+                        next === '全部'
+                          ? centerOptions.map((o) => o.value).join(',')
+                          : next;
+                      setConfigNode({
+                        ...configNode,
+                        meta: {
+                          ...configNode.meta,
+                          audienceCenters,
+                          tagPlatformFilter: next,
+                        },
+                      });
+                    }}
+                  />
+                </Form.Item>
+                <Form.Item style={{ marginBottom: 12 }}>
+                  <Input.Search
+                    allowClear
+                    placeholder="搜索分类 / 标签名称"
+                    value={audienceKeyword}
+                    onChange={(e) => setAudienceKeyword(e.target.value)}
+                  />
+                </Form.Item>
                 <div
                   style={{
-                    maxHeight: 360,
-                    overflow: 'auto',
-                    border: '1px solid #f0f0f0',
-                    borderRadius: 8,
-                    padding: '12px 12px 4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    marginBottom: 8,
+                    flexWrap: 'wrap',
                   }}
                 >
-                  {!crowdGroupsForPick.length ? (
-                    <Empty
-                      description="无匹配目标人群"
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  <Space size={12} wrap>
+                    <span>
+                      人群标签 <Typography.Text type="danger">*</Typography.Text>
+                    </span>
+                    <Radio.Group
+                      size="small"
+                      value={tagFilter}
+                      onChange={(e) => setTagFilter(e.target.value)}
+                      options={[
+                        { value: 'all', label: '全部' },
+                        { value: 'recent', label: '最近常用' },
+                        { value: 'fav', label: '个人收藏' },
+                      ]}
                     />
-                  ) : (
-                    crowdGroupsForPick.map((g) => (
-                      <div key={g.catalog} style={{ marginBottom: 16 }}>
-                        <div style={{ fontWeight: 600, marginBottom: 8 }}>{g.catalog}</div>
-                        <Space wrap size={[8, 8]}>
-                          {g.items.map((c) => {
-                            const selected = configNode.meta?.crowdId === c.id;
-                            return (
-                              <Button
-                                key={c.id}
-                                size="small"
-                                type={selected ? 'primary' : 'default'}
-                                onClick={() => {
-                                  setConfigNode({
-                                    ...configNode,
-                                    meta: {
-                                      ...configNode.meta,
-                                      audienceSource: 'crowd',
-                                      crowdId: c.id,
-                                      crowdName: c.name,
-                                      crowdCatalog: g.catalog,
-                                    },
-                                    config: `目标人群：${c.name}`,
-                                    name: '选人',
-                                  });
-                                }}
-                              >
-                                {c.name}
-                                <Typography.Text
-                                  type={selected ? undefined : 'secondary'}
-                                  style={{
-                                    marginLeft: 6,
-                                    fontSize: 12,
-                                    color: selected ? 'rgba(255,255,255,0.85)' : undefined,
-                                  }}
-                                >
-                                  {c.count}人
-                                </Typography.Text>
-                              </Button>
-                            );
-                          })}
-                        </Space>
-                      </div>
-                    ))
-                  )}
+                  </Space>
+                  <Radio.Group
+                    size="small"
+                    value={configNode.meta?.tagLogic === 'and' ? 'and' : 'or'}
+                    onChange={(e) => {
+                      const tagLogic = e.target.value as string;
+                      const keys = selectedTagKeys(configNode.meta);
+                      const picked = keys
+                        .map((k) => tagOptions.find((x) => x.key === k))
+                        .filter(Boolean) as typeof tagOptions;
+                      const joiner = tagLogic === 'and' ? '∩' : '∪';
+                      const label =
+                        picked.length === 0
+                          ? '请选择人群标签'
+                          : picked.length === 1
+                            ? `人群标签：${picked[0].tag}`
+                            : `人群标签：${picked.map((x) => x.tag).join(joiner)}`;
+                      const autofill = tagNamesForAutofill(keys, tagOptions, tagLogic);
+                      setConfigNode({
+                        ...configNode,
+                        meta: {
+                          ...configNode.meta,
+                          tagLogic,
+                          tagName: label,
+                          ...(autofill ? { audienceNodeName: autofill } : {}),
+                        },
+                        config: autofill || label,
+                      });
+                    }}
+                    options={[
+                      { value: 'and', label: '且' },
+                      { value: 'or', label: '或' },
+                    ]}
+                  />
                 </div>
-              </Form.Item>
-            ) : (
-              <>
-                <Form.Item label="标签范围" style={{ marginBottom: 8 }}>
-                  <Checkbox
-                    checked={tagFilter === 'recent'}
-                    onChange={(e) => setTagFilter(e.target.checked ? 'recent' : 'all')}
-                  >
-                    只看常用
-                  </Checkbox>
-                  <Checkbox
-                    style={{ marginLeft: 12 }}
-                    checked={tagFilter === 'fav'}
-                    onChange={(e) => setTagFilter(e.target.checked ? 'fav' : 'all')}
-                  >
-                    只看个人收藏
-                  </Checkbox>
-                  <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                    二选一
-                  </Typography.Text>
-                </Form.Item>
                 <Form.Item
-                  label="人群标签"
                   required
+                  style={{ marginBottom: 8 }}
+                  colon={false}
+                  label={null}
                   extra={
                     selectedTagKeys(configNode.meta).length
-                      ? `已选 ${selectedTagKeys(configNode.meta).length} 个（多选为并集）：${
-                          configNode.meta?.tagName || ''
-                        }`
-                      : '按分类展示，可多选；多选标签为并集'
+                      ? `已选 ${selectedTagKeys(configNode.meta).length} 个（${
+                          configNode.meta?.tagLogic === 'and' ? '且=交集' : '或=并集'
+                        }）：${configNode.meta?.tagName || ''}`
+                      : '按分类展示，可多选；右侧「且/或」控制多标签关系'
                   }
                 >
                   <div
                     style={{
-                      maxHeight: 360,
+                      maxHeight: 280,
                       overflow: 'auto',
                       border: '1px solid #f0f0f0',
                       borderRadius: 8,
@@ -2841,7 +3626,9 @@ const ActivityDesign: React.FC = () => {
                     {!tagGroupsForPick.length ? (
                       <Empty
                         description={
-                          tagFilter !== 'all' ? '当前筛选下无标签' : '无匹配标签'
+                          tagFilter !== 'all' || tagPlatformFilter !== '全部'
+                            ? '当前筛选下无标签'
+                            : '无匹配标签'
                         }
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
                       />
@@ -2853,6 +3640,7 @@ const ActivityDesign: React.FC = () => {
                             {g.tags.map((t) => {
                               const keys = selectedTagKeys(configNode.meta);
                               const selected = keys.includes(t.key);
+                              const showCount = displayTagCount(t, tagPlatformFilter);
                               return (
                                 <Button
                                   key={t.key}
@@ -2865,12 +3653,26 @@ const ActivityDesign: React.FC = () => {
                                     const picked = nextKeys
                                       .map((k) => tagOptions.find((x) => x.key === k))
                                       .filter(Boolean) as typeof tagOptions;
+                                    const joiner =
+                                      configNode.meta?.tagLogic === 'and' ? '∩' : '∪';
                                     const label =
                                       picked.length === 0
                                         ? '请选择人群标签'
                                         : picked.length === 1
                                           ? `人群标签：${picked[0].tag}`
-                                          : `人群标签：${picked.map((x) => x.tag).join('∪')}`;
+                                          : `人群标签：${picked.map((x) => x.tag).join(joiner)}`;
+                                    const autofill = tagNamesForAutofill(
+                                      nextKeys,
+                                      tagOptions,
+                                      configNode.meta?.tagLogic,
+                                    );
+                                    const audienceCenters =
+                                      tagPlatformFilter === '全部'
+                                        ? selectedAudienceCenters(configNode.meta).length
+                                          ? configNode.meta?.audienceCenters ||
+                                            centerOptions.map((o) => o.value).join(',')
+                                          : centerOptions.map((o) => o.value).join(',')
+                                        : tagPlatformFilter;
                                     setConfigNode({
                                       ...configNode,
                                       meta: {
@@ -2880,8 +3682,12 @@ const ActivityDesign: React.FC = () => {
                                         tagKey: nextKeys[0] || '',
                                         tagGroup: picked[0]?.group || '',
                                         tagName: label,
+                                        tagLogic: configNode.meta?.tagLogic === 'and' ? 'and' : 'or',
+                                        audienceCenters,
+                                        tagPlatformFilter,
+                                        ...(autofill ? { audienceNodeName: autofill } : {}),
                                       },
-                                      config: label,
+                                      config: autofill || label,
                                       name: '选人',
                                     });
                                   }}
@@ -2895,7 +3701,7 @@ const ActivityDesign: React.FC = () => {
                                       color: selected ? 'rgba(255,255,255,0.85)' : undefined,
                                     }}
                                   >
-                                    {t.count}人
+                                    {showCount}人
                                   </Typography.Text>
                                 </Button>
                               );
@@ -2907,10 +3713,187 @@ const ActivityDesign: React.FC = () => {
                   </div>
                 </Form.Item>
               </>
+            ) : (
+              <>
+                <Form.Item
+                  label="维度筛选"
+                  required
+                  extra="与「新建人群标签」打标规则同款：组内且、组间或；至少填一个条件"
+                >
+                  <TagRuleConditionsEditor
+                    value={parseAudienceRuleConditions(configNode.meta)}
+                    onChange={(next) => {
+                      setConfigNode({
+                        ...configNode,
+                        name: '选人',
+                        meta: {
+                          ...configNode.meta,
+                          audienceSource: 'rule',
+                          ruleConditionsJson: JSON.stringify(next),
+                        },
+                        config: hasAnyDimCondition(next) ? '按维度筛选人' : '请配置维度筛选',
+                      });
+                    }}
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="平台"
+                  required
+                  extra="多选；仅展示当前账号有权限的平台"
+                >
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    placeholder="请选择平台"
+                    disabled={canvasReadOnly}
+                    options={centerOptions}
+                    value={selectedAudienceCenters(configNode.meta)}
+                    onChange={(vals) => {
+                      setConfigNode({
+                        ...configNode,
+                        meta: {
+                          ...configNode.meta,
+                          audienceCenters: (vals || []).join(','),
+                        },
+                      });
+                    }}
+                    maxTagCount="responsive"
+                  />
+                </Form.Item>
+              </>
             )}
-            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              可从「目标人群」列表或「数据打标 · 人群标签」选人；人群标签支持多选并集。
-            </Typography.Paragraph>
+          </Form>
+        ) : configNode?.name === '排除' ||
+          configNode?.name === '合并' ||
+          configNode?.name === '交集' ? (
+          <Form layout="vertical">
+            {(() => {
+              const live = applySetOpFromEdges(configNode, nodes, edges);
+              const inbound = inboundAudienceNodes(configNode.id, nodes, edges);
+              if (configNode.name === '排除') {
+                const options = inbound.slice(0, 2).map((n) => ({
+                  value: n.id,
+                  label: audienceShortLabel(n),
+                }));
+                const baseId = live.meta?.setOpBaseId || undefined;
+                const excludeId =
+                  String(live.meta?.setOpExcludeIds || '')
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)[0] || undefined;
+                const applyExcludePair = (nextBase?: string, nextEx?: string) => {
+                  const base = inbound.find((n) => n.id === nextBase);
+                  const ex = inbound.find((n) => n.id === nextEx);
+                  const meta = {
+                    ...configNode.meta,
+                    setOpBaseId: base?.id || '',
+                    setOpBaseLabel: base ? audienceShortLabel(base) : '',
+                    setOpExcludeIds: ex?.id || '',
+                    setOpExcludeLabels: ex ? audienceShortLabel(ex) : '',
+                  };
+                  const next = { ...configNode, meta };
+                  setConfigNode({ ...next, config: formatSetOpConfig(next) });
+                };
+                return (
+                  <>
+                    {inbound.length < 2 ? (
+                      <Typography.Text type="warning" style={{ display: 'block', marginBottom: 12 }}>
+                        请先将 2 个选人节点连入本节点（当前 {inbound.length} 个）
+                      </Typography.Text>
+                    ) : null}
+                    <Form.Item label="排除关系" required>
+                      <Space wrap align="center">
+                        <span>从</span>
+                        <Select
+                          style={{ minWidth: 160 }}
+                          placeholder="选人 A"
+                          disabled={canvasReadOnly || options.length < 1}
+                          options={options}
+                          value={baseId}
+                          onChange={(v) => {
+                            const nextEx = v === excludeId ? undefined : excludeId;
+                            applyExcludePair(v, nextEx);
+                          }}
+                        />
+                        <Tooltip title="交换双方">
+                          <Button
+                            type="text"
+                            icon={<SwapOutlined style={{ color: '#1677ff' }} />}
+                            disabled={canvasReadOnly || !baseId || !excludeId}
+                            onClick={() => applyExcludePair(excludeId, baseId)}
+                          />
+                        </Tooltip>
+                        <span style={{ color: '#1677ff' }}>排除</span>
+                        <Select
+                          style={{ minWidth: 160 }}
+                          placeholder="选人 B"
+                          disabled={canvasReadOnly || options.length < 2}
+                          options={options}
+                          value={excludeId}
+                          onChange={(v) => {
+                            const nextBase = v === baseId ? undefined : baseId;
+                            applyExcludePair(nextBase, v);
+                          }}
+                        />
+                      </Space>
+                    </Form.Item>
+                    <Form.Item label="当前结果">
+                      <Typography.Text>{live.config || '尚未配置'}</Typography.Text>
+                    </Form.Item>
+                  </>
+                );
+              }
+              if (configNode.name === '合并') {
+                return (
+                  <>
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message="连线说明"
+                      description={
+                        <span>
+                          将两个（或多个）<b>选人</b> 同时连入「合并」：结果 = 这些人合在一起（并集，同一人只保留一次）。
+                          无需在此下拉配置。
+                        </span>
+                      }
+                    />
+                    <Form.Item label="当前连线结果">
+                      <Typography.Text>
+                        {live.config || '尚未连入选人'}
+                        {inbound.length < 2 ? (
+                          <Typography.Text type="warning">（至少连入 2 个选人）</Typography.Text>
+                        ) : null}
+                      </Typography.Text>
+                    </Form.Item>
+                  </>
+                );
+              }
+              return (
+                <>
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="连线说明（建议）"
+                    description={
+                      <span>
+                        将两个（或多个）<b>选人</b> 同时连入「交集」：结果 = 同时落在每个选人里的人（交集）。
+                        典型场景：高意向 ∩ 沉默召回、会员 ∩ 浏览过某专题。连线方式与「合并」相同，语义不同。
+                      </span>
+                    }
+                  />
+                  <Form.Item label="当前连线结果">
+                    <Typography.Text>
+                      {live.config || '尚未连入选人'}
+                      {inbound.length < 2 ? (
+                        <Typography.Text type="warning">（至少连入 2 个选人）</Typography.Text>
+                      ) : null}
+                    </Typography.Text>
+                  </Form.Item>
+                </>
+              );
+            })()}
           </Form>
         ) : configNode?.type === '等待' ? (
           <Form layout="vertical">
@@ -3297,6 +4280,26 @@ const ActivityDesign: React.FC = () => {
           </Form>
         ) : configNode?.type === '触达' ? (
           <Form layout="vertical">
+            <Form.Item
+              label={<LabelTip label="触达名称" tip={REACH_NAME_TIP} />}
+              required={nodes.filter(isReachNode).length > 1}
+            >
+              <Input
+                maxLength={40}
+                showCount
+                disabled={canvasReadOnly}
+                placeholder="如：中秋长短信礼遇"
+                value={configNode.meta?.reachName || ''}
+                onChange={(e) => {
+                  const nextMeta = applyReachIdentity(configNode.meta, {
+                    activityId: String(id || data?.id || 'draft'),
+                    nodeId: configNode.id,
+                    reachName: e.target.value,
+                  });
+                  setConfigNode({ ...configNode, meta: nextMeta });
+                }}
+              />
+            </Form.Item>
             {configNode.name === '发短信' ? (
               <>
                 <Form.Item label="短信类型" required>
@@ -3313,110 +4316,30 @@ const ActivityDesign: React.FC = () => {
                     }}
                   />
                 </Form.Item>
-                <Form.Item label="发送频次" required>
-                  <Radio.Group
-                    value={configNode.meta?.smsFreqMode || 'slot'}
-                    onChange={(e) => {
-                      const nextMeta = {
-                        ...configNode.meta,
-                        smsFreqMode: e.target.value as string,
-                        smsFreqStart: configNode.meta?.smsFreqStart || '09:00',
-                        smsFreqEnd: configNode.meta?.smsFreqEnd || '21:00',
-                        smsFreqAt: configNode.meta?.smsFreqAt || '10:00',
-                      };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatSmsConfig(nextMeta),
-                      });
-                    }}
-                    options={SMS_FREQ_MODES.map((t) => ({ value: t.value, label: t.label }))}
-                    style={{ marginBottom: 12 }}
-                  />
-                  {(configNode.meta?.smsFreqMode || 'slot') === 'once' ? (
-                    <TimePicker
-                      format="HH:mm"
-                      style={{ width: '100%' }}
-                      disabled={canvasReadOnly}
-                      value={
-                        configNode.meta?.smsFreqAt
-                          ? dayjs(configNode.meta.smsFreqAt, 'HH:mm')
-                          : dayjs('10:00', 'HH:mm')
-                      }
-                      onChange={(v) => {
-                        const nextMeta = {
-                          ...configNode.meta,
-                          smsFreqAt: v ? v.format('HH:mm') : '10:00',
-                        };
-                        setConfigNode({
-                          ...configNode,
-                          meta: nextMeta,
-                          config: formatSmsConfig(nextMeta),
-                        });
-                      }}
-                    />
-                  ) : (
-                    <TimePicker.RangePicker
-                      format="HH:mm"
-                      style={{ width: '100%' }}
-                      disabled={canvasReadOnly}
-                      value={[
-                        dayjs(configNode.meta?.smsFreqStart || '09:00', 'HH:mm'),
-                        dayjs(configNode.meta?.smsFreqEnd || '21:00', 'HH:mm'),
-                      ]}
-                      onChange={(vals) => {
-                        const nextMeta = {
-                          ...configNode.meta,
-                          smsFreqStart: vals?.[0] ? vals[0].format('HH:mm') : '09:00',
-                          smsFreqEnd: vals?.[1] ? vals[1].format('HH:mm') : '21:00',
-                        };
-                        setConfigNode({
-                          ...configNode,
-                          meta: nextMeta,
-                          config: formatSmsConfig(nextMeta),
-                        });
-                      }}
-                    />
-                  )}
-                  <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
-                    当前：{formatSmsFreqConfig(configNode.meta)}
-                  </Typography.Paragraph>
-                </Form.Item>
-                <Form.Item label="发布时间" required>
-                  <DatePicker
-                    showTime
-                    style={{ width: '100%' }}
-                    disabled={canvasReadOnly}
-                    value={
-                      configNode.meta?.smsPublishAt
-                        ? dayjs(configNode.meta.smsPublishAt)
-                        : undefined
-                    }
-                    onChange={(v) => {
-                      const smsPublishAt = v ? v.format('YYYY-MM-DD HH:mm:ss') : '';
-                      const nextMeta = { ...configNode.meta, smsPublishAt };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatSmsConfig(nextMeta),
-                      });
-                    }}
-                  />
-                </Form.Item>
                 <Form.Item label="短信模板" required>
                   <Select
-                    value={configNode.meta?.smsTemplateKey || 'A'}
+                    value={configNode.meta?.smsTemplateKey}
                     disabled={canvasReadOnly}
-                    options={[
-                      { value: 'A', label: '模板A' },
-                      { value: 'B', label: '模板B' },
-                    ]}
+                    placeholder={
+                      smsTemplateOptions.length
+                        ? '请选择已通过的短信模板'
+                        : '暂无已通过模板，请先到系统管理-短信模板审批'
+                    }
+                    options={smsTemplateOptions.map((t) => ({
+                      value: t.value,
+                      label: t.label,
+                    }))}
+                    notFoundContent="暂无已通过模板"
                     onChange={(key) => {
-                      const preset = SMS_LIBRARY_TEMPLATES[key];
+                      const preset = smsTemplateOptions.find((t) => t.value === key);
                       const nextMeta = {
                         ...configNode.meta,
                         smsTemplateKey: key,
-                        smsContent: preset?.content || configNode.meta?.smsContent || '',
+                        smsContent:
+                          preset?.content ||
+                          resolveSmsLibraryEntry(key)?.content ||
+                          configNode.meta?.smsContent ||
+                          '',
                       };
                       setConfigNode({
                         ...configNode,
@@ -3426,29 +4349,41 @@ const ActivityDesign: React.FC = () => {
                     }}
                   />
                 </Form.Item>
-                <Form.Item label="短信内容">
+                <Form.Item label={<LabelTip label="短信内容" tip={SMS_CONTENT_TIP} />}>
                   <Input.TextArea
                     rows={4}
                     value={
                       configNode.meta?.smsContent ||
-                      SMS_LIBRARY_TEMPLATES[configNode.meta?.smsTemplateKey || 'A']?.content ||
+                      resolveSmsLibraryEntry(configNode.meta?.smsTemplateKey)?.content ||
                       ''
                     }
+                    disabled
+                    readOnly
+                    placeholder="选择已通过模板后展示内容（只读）"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label={<LabelTip label="发送次数" tip={SMS_MAX_SEND_TIP} />}
+                  required
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10}
                     disabled={canvasReadOnly}
-                    placeholder="选择模板后展示内容"
+                    value={configNode.meta?.smsMaxSend || '2'}
                     onChange={(e) => {
-                      const smsContent = e.target.value;
-                      const nextMeta = { ...configNode.meta, smsContent };
                       setConfigNode({
                         ...configNode,
-                        meta: nextMeta,
-                        config: formatSmsConfig(nextMeta),
+                        meta: { ...configNode.meta, smsMaxSend: e.target.value },
                       });
                     }}
+                    addonAfter="次"
+                    style={{ maxWidth: 200 }}
                   />
                 </Form.Item>
               </>
-            ) : configNode.name === '企微发消息' ? (
+            ) : isWecomNode(configNode.name) ? (
               <>
                 <Form.Item label="发送对象" required>
                   <Radio.Group
@@ -3549,61 +4484,92 @@ const ActivityDesign: React.FC = () => {
               </>
             ) : configNode.name === '小程序发券' || configNode.name === '发优惠券' ? (
               <>
-                <Form.Item
-                  label={
-                    <LabelTip
-                      label="所属平台"
-                      tip="对齐分中心小程序券库：仅可选择对应平台下可发放的优惠券（示意数据）。"
+                <Form.Item label="优惠券" required extra="勾选要发放的优惠券；支持按 ID / 名称 / 类型筛选">
+                  <Space wrap style={{ marginBottom: 12 }}>
+                    <Input.Search
+                      allowClear
+                      placeholder="优惠券ID / 名称"
+                      style={{ width: 260 }}
+                      value={couponKeyword}
+                      onChange={(e) => setCouponKeyword(e.target.value)}
+                      onSearch={(v) => setCouponKeyword(v)}
                     />
-                  }
-                  required
-                >
-                  <Select
-                    value={
-                      configNode.meta?.couponCenter ||
-                      String((data?.centers || [])[0] || MARKETING_CENTERS[0])
-                    }
-                    options={MARKETING_CENTERS.map((c) => ({ value: c, label: c }))}
-                    onChange={(couponCenter) => {
-                      const nextMeta = {
-                        ...configNode.meta,
-                        couponCenter,
-                        couponId: '',
-                        couponName: '',
-                      };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatCouponConfig(nextMeta),
-                      });
+                    <Select
+                      style={{ width: 140 }}
+                      value={couponTypeFilter}
+                      options={[
+                        { value: '全部', label: '全部类型' },
+                        { value: '减免', label: '减免' },
+                        { value: '折扣', label: '折扣' },
+                      ]}
+                      onChange={(v) => setCouponTypeFilter(v)}
+                    />
+                  </Space>
+                  <Table
+                    size="small"
+                    rowKey="id"
+                    pagination={{ pageSize: 5, showSizeChanger: false }}
+                    dataSource={filteredCouponOptions}
+                    scroll={{ x: 780 }}
+                    locale={{ emptyText: couponOptions.length ? '无匹配优惠券' : '暂无可用券' }}
+                    rowSelection={{
+                      type: 'checkbox',
+                      selectedRowKeys: selectedCouponIds(configNode.meta),
+                      getCheckboxProps: () => ({ disabled: canvasReadOnly }),
+                      onChange: (keys) => {
+                        const ids = keys.map(String);
+                        const picked = couponOptions.filter((c) => ids.includes(c.id));
+                        const nextMeta = {
+                          ...configNode.meta,
+                          couponIds: ids.join(','),
+                          couponId: ids[0] || '',
+                          couponNames: picked.map((c) => c.name).join(','),
+                          couponName: picked[0]?.name || '',
+                          couponCount: configNode.meta?.couponCount || '1',
+                        };
+                        setConfigNode({
+                          ...configNode,
+                          meta: nextMeta,
+                          config: formatCouponConfig(nextMeta),
+                        });
+                      },
                     }}
-                  />
-                </Form.Item>
-                <Form.Item label="优惠券" required>
-                  <Select
-                    value={configNode.meta?.couponId || undefined}
-                    placeholder={
-                      couponOptions.length ? '选择该平台优惠券' : '该平台暂无可用券'
-                    }
-                    options={couponOptions.map((c) => ({
-                      value: c.id,
-                      label: `${c.name}（${c.tip}·${c.type}）`,
-                    }))}
-                    onChange={(couponId) => {
-                      const hit = couponOptions.find((c) => c.id === couponId);
-                      const nextMeta = {
-                        ...configNode.meta,
-                        couponId,
-                        couponName: hit?.name || couponId,
-                        couponCenter: hit?.center || configNode.meta?.couponCenter,
-                        couponCount: configNode.meta?.couponCount || '1',
-                      };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatCouponConfig(nextMeta),
-                      });
-                    }}
+                    columns={[
+                      {
+                        title: '优惠券ID',
+                        dataIndex: 'id',
+                        width: 200,
+                        ellipsis: true,
+                      },
+                      {
+                        title: '优惠券名称',
+                        dataIndex: 'name',
+                        width: 140,
+                        ellipsis: true,
+                      },
+                      {
+                        title: '类型',
+                        dataIndex: 'type',
+                        width: 72,
+                        render: (v: string) => (
+                          <Tag color={v === '折扣' ? 'purple' : 'blue'}>{v}</Tag>
+                        ),
+                      },
+                      {
+                        title: '有效期',
+                        key: 'valid',
+                        width: 280,
+                        render: (_: unknown, row) =>
+                          `${row.validFrom || '-'} ~ ${row.validTo || '-'}`,
+                      },
+                      {
+                        title: '库存数量',
+                        dataIndex: 'stock',
+                        width: 96,
+                        align: 'right',
+                        render: (v: number) => (v ?? 0).toLocaleString(),
+                      },
+                    ]}
                   />
                 </Form.Item>
                 <Form.Item label="每人张数" required>
@@ -3611,6 +4577,7 @@ const ActivityDesign: React.FC = () => {
                     min={1}
                     max={99}
                     style={{ width: '100%' }}
+                    disabled={canvasReadOnly}
                     value={Number(configNode.meta?.couponCount || '1')}
                     onChange={(v) => {
                       const couponCount = String(Math.max(1, Number(v) || 1));
@@ -3627,45 +4594,19 @@ const ActivityDesign: React.FC = () => {
             ) : configNode.name === '加积分' ? (
               <>
                 <Form.Item
-                  label="积分类型"
-                  required
-                  extra={
-                    POINTS_REWARD_TYPES.find(
-                      (t) => t.value === (configNode.meta?.pointsRewardType || 'member_points'),
-                    )?.tip
-                  }
-                >
-                  <Select
-                    value={configNode.meta?.pointsRewardType || 'member_points'}
-                    options={POINTS_REWARD_TYPES.map((t) => ({
-                      value: t.value,
-                      label: t.label,
-                    }))}
-                    onChange={(pointsRewardType) => {
-                      const nextMeta = { ...configNode.meta, pointsRewardType };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatPointsConfig(nextMeta),
-                      });
-                    }}
-                  />
-                </Form.Item>
-                <Form.Item
-                  label={
-                    (configNode.meta?.pointsRewardType || 'member_points') === 'growth'
-                      ? '成长值数量'
-                      : '积分数量'
-                  }
+                  label={<LabelTip label="积分数量" tip={POINTS_TIP} />}
                   required
                 >
                   <InputNumber
                     min={1}
-                    max={999999}
+                    max={getPointsMax()}
                     style={{ width: '100%' }}
                     value={Number(configNode.meta?.points || '100')}
                     onChange={(v) => {
-                      const points = String(Math.max(1, Number(v) || 1));
+                      const maxPoints = getPointsMax();
+                      const points = String(
+                        Math.min(maxPoints, Math.max(1, Number(v) || 1)),
+                      );
                       const nextMeta = { ...configNode.meta, points };
                       setConfigNode({
                         ...configNode,
@@ -3673,18 +4614,6 @@ const ActivityDesign: React.FC = () => {
                         config: formatPointsConfig(nextMeta),
                       });
                     }}
-                  />
-                </Form.Item>
-                <Form.Item label="说明">
-                  <Input
-                    value={configNode.meta?.pointsRemark || ''}
-                    placeholder="如：活动赠送"
-                    onChange={(e) =>
-                      setConfigNode({
-                        ...configNode,
-                        meta: { ...configNode.meta, pointsRemark: e.target.value },
-                      })
-                    }
                   />
                 </Form.Item>
               </>
@@ -3764,151 +4693,274 @@ const ActivityDesign: React.FC = () => {
               />
             </Form.Item>
           </Form>
-        ) : configNode?.name === '排重' ? (
+        ) : configNode?.name === '拆分' ? (
           <Form layout="vertical">
-            <Form.Item label="人员去重">
-              <Checkbox
-                checked={configNode.meta?.oneIdDedupe !== 'false'}
-                onChange={(e) => {
-                  const oneIdDedupe = e.target.checked ? 'true' : 'false';
-                  const nextMeta = { ...configNode.meta, oneIdDedupe };
-                  setConfigNode({
-                    ...configNode,
-                    meta: nextMeta,
-                    config: formatDedupeConfig(nextMeta, activityNameMap),
-                  });
-                }}
-              >
-                按 OneID 去重
-              </Checkbox>
-            </Form.Item>
-            <Form.Item label="排除已触达">
-              <Checkbox
-                checked={configNode.meta?.excludeEnabled === 'true'}
-                onChange={(e) => {
-                  const excludeEnabled = e.target.checked ? 'true' : 'false';
-                  const nextMeta = {
-                    ...configNode.meta,
-                    excludeEnabled,
-                    excludeScope: configNode.meta?.excludeScope || 'activity',
-                  };
-                  setConfigNode({
-                    ...configNode,
-                    meta: nextMeta,
-                    config: formatDedupeConfig(nextMeta, activityNameMap),
-                  });
-                }}
-              >
-                开启排除已触达
-              </Checkbox>
-            </Form.Item>
-            {configNode.meta?.excludeEnabled === 'true' ? (
-              <>
-                <Form.Item label="排除方式" required>
-                  <Radio.Group
-                    value={configNode.meta?.excludeScope || 'activity'}
-                    onChange={(e) => {
-                      const excludeScope = e.target.value as string;
-                      const nextMeta = { ...configNode.meta, excludeScope };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatDedupeConfig(nextMeta, activityNameMap),
-                      });
+            {(() => {
+              const groups =
+                parseSplitGroups(configNode.meta).length >= 2
+                  ? parseSplitGroups(configNode.meta)
+                  : defaultSplitGroups();
+              const sum = splitRatioSum(groups);
+              const updateGroups = (next: SplitGroup[]) => {
+                const meta = {
+                  ...configNode.meta,
+                  splitGroupsJson: JSON.stringify(next),
+                };
+                setConfigNode({
+                  ...configNode,
+                  meta,
+                  config: formatSplitConfig(meta),
+                });
+              };
+              return (
+                <>
+                  <Table
+                    size="small"
+                    pagination={false}
+                    rowKey={(_, i) => `split_${i}`}
+                    dataSource={groups}
+                    columns={[
+                      {
+                        title: '编号',
+                        width: 64,
+                        render: (_, __, i) => i + 1,
+                      },
+                      {
+                        title: '拆分组名称',
+                        render: (_, row, i) => (
+                          <Input
+                            value={row.name}
+                            disabled={canvasReadOnly}
+                            placeholder={`拆分组${i + 1}`}
+                            onChange={(e) => {
+                              const next = groups.map((g, idx) =>
+                                idx === i ? { ...g, name: e.target.value } : g,
+                              );
+                              updateGroups(next);
+                            }}
+                          />
+                        ),
+                      },
+                      {
+                        title: '占比',
+                        width: 140,
+                        render: (_, row, i) => (
+                          <Space>
+                            <InputNumber
+                              min={0}
+                              max={100}
+                              precision={2}
+                              value={row.ratio}
+                              disabled={canvasReadOnly}
+                              onChange={(v) => {
+                                const next = groups.map((g, idx) =>
+                                  idx === i
+                                    ? { ...g, ratio: Math.max(0, Number(v) || 0) }
+                                    : g,
+                                );
+                                updateGroups(next);
+                              }}
+                            />
+                            <span>%</span>
+                          </Space>
+                        ),
+                      },
+                      {
+                        title: '操作',
+                        width: 88,
+                        render: (_, __, i) => (
+                          <Space>
+                            <Button
+                              type="text"
+                              danger
+                              size="small"
+                              icon={<DeleteOutlined />}
+                              disabled={canvasReadOnly || groups.length <= 2}
+                              onClick={() =>
+                                updateGroups(groups.filter((_, idx) => idx !== i))
+                              }
+                            />
+                            {i === groups.length - 1 ? (
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={<PlusOutlined />}
+                                disabled={canvasReadOnly || groups.length >= 10}
+                                onClick={() =>
+                                  updateGroups([
+                                    ...groups,
+                                    {
+                                      name: `拆分组${groups.length + 1}`,
+                                      ratio: 0,
+                                    },
+                                  ])
+                                }
+                              />
+                            ) : null}
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
+                  <div style={{ marginTop: 12 }}>
+                    <Typography.Text>
+                      合计：{sum.toFixed(2)}%
+                    </Typography.Text>
+                    {Math.abs(sum - 100) > 0.009 ? (
+                      <Typography.Text type="danger" style={{ marginLeft: 12 }}>
+                        合计{sum > 100 ? '超过' : '不足'}100%，请调整拆分组占比
+                      </Typography.Text>
+                    ) : null}
+                  </div>
+                </>
+              );
+            })()}
+          </Form>
+        ) : configNode?.name === '去重' || configNode?.name === '排重' ? (
+          <Form layout="vertical">
+            {(() => {
+              const inbound = inboundNodesForDedupe(configNode.id, nodes, edges).map(
+                (n) => ({
+                  id: n.id,
+                  type: n.type,
+                  label: audienceShortLabel(n),
+                }),
+              );
+              const rows = mergeDedupePriorityRows(
+                parseDedupePriority(configNode.meta),
+                inbound,
+              );
+              const updateRows = (next: DedupePriorityRow[]) => {
+                const meta = {
+                  ...configNode.meta,
+                  dedupePriorityJson: JSON.stringify(next),
+                };
+                setConfigNode({
+                  ...configNode,
+                  meta,
+                  config: formatPriorityDedupeConfig(meta),
+                });
+              };
+              return (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      marginBottom: 8,
+                      flexWrap: 'wrap',
+                      gap: 8,
                     }}
                   >
-                    <Space direction="vertical">
-                      <Radio value="activity">排除指定已结束活动已触达</Radio>
-                      <Radio value="self_reached">排除本活动内已触达</Radio>
-                      <Radio value="days">排除近 N 天已触达</Radio>
-                    </Space>
-                  </Radio.Group>
-                </Form.Item>
-                {(configNode.meta?.excludeScope || 'activity') === 'activity' ? (
-                  <Form.Item
-                    label={
-                      <Space size={4}>
-                        <span>排除活动</span>
-                        <Tooltip title={DEDUPE_ACTIVITY_TIP} placement="topLeft">
-                          <QuestionCircleOutlined
-                            style={{ color: 'rgba(0,0,0,0.45)', cursor: 'help' }}
+                    <Typography.Text type="secondary">
+                      设置排重优先级（拖动表格整行调整优先级）
+                    </Typography.Text>
+                    <Typography.Text type="secondary">Y轴排序</Typography.Text>
+                  </div>
+                  {inbound.length < 2 ? (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message={`请先将至少 2 个上游节点连入「去重」（当前 ${inbound.length} 个）`}
+                    />
+                  ) : null}
+                  <Table
+                    size="small"
+                    pagination={false}
+                    rowKey={(r) => r.sourceId}
+                    dataSource={rows}
+                    columns={[
+                      {
+                        title: '优先级',
+                        width: 72,
+                        render: (_, __, i) => i + 1,
+                      },
+                      {
+                        title: '输入节点类型',
+                        dataIndex: 'sourceType',
+                        width: 120,
+                      },
+                      {
+                        title: '输入节点名称',
+                        dataIndex: 'sourceName',
+                        width: 160,
+                      },
+                      {
+                        title: '输出显示名称',
+                        render: (_, row, i) => (
+                          <Input
+                            value={row.outputName}
+                            disabled={canvasReadOnly}
+                            onChange={(e) => {
+                              const next = rows.map((r, idx) =>
+                                idx === i
+                                  ? { ...r, outputName: e.target.value }
+                                  : r,
+                              );
+                              updateRows(next);
+                            }}
                           />
-                        </Tooltip>
-                      </Space>
-                    }
-                    required
-                  >
-                    <Select
-                      mode="multiple"
-                      allowClear
-                      placeholder={
-                        activityOptions.length
-                          ? '选择要排除的已结束活动'
-                          : '暂无已结束活动可选'
-                      }
-                      optionFilterProp="label"
-                      notFoundContent="暂无已结束活动"
-                      value={(configNode.meta?.excludeActivityIds || '')
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean)}
-                      options={activityOptions.map((a) => ({
-                        value: a.id,
-                        label: a.name,
-                      }))}
-                      onChange={(ids: string[]) => {
-                        const excludeActivityIds = ids.join(',');
-                        const nextMeta = { ...configNode.meta, excludeActivityIds };
-                        setConfigNode({
-                          ...configNode,
-                          meta: nextMeta,
-                          config: formatDedupeConfig(nextMeta, activityNameMap),
-                        });
-                      }}
-                    />
-                  </Form.Item>
-                ) : null}
-                {(configNode.meta?.excludeScope || 'activity') === 'days' ? (
-                  <Form.Item label="近 N 天" required>
-                    <InputNumber
-                      min={1}
-                      max={365}
-                      style={{ width: '100%' }}
-                      value={Number(configNode.meta?.excludeDays || '7')}
-                      onChange={(v) => {
-                        const excludeDays = String(Math.max(1, Number(v) || 1));
-                        const nextMeta = { ...configNode.meta, excludeDays };
-                        setConfigNode({
-                          ...configNode,
-                          meta: nextMeta,
-                          config: formatDedupeConfig(nextMeta, activityNameMap),
-                        });
-                      }}
-                    />
-                  </Form.Item>
-                ) : null}
-                <Form.Item label="渠道范围">
-                  <Select
-                    value={configNode.meta?.channelScope || 'all'}
-                    options={[
-                      { value: 'all', label: '全渠道' },
-                      { value: 'sms', label: '仅短信' },
-                      { value: 'wecom', label: '仅企微' },
-                      { value: 'mp_coupon', label: '仅小程序发券' },
-                      { value: 'points', label: '仅加积分' },
+                        ),
+                      },
                     ]}
-                    onChange={(channelScope) => {
-                      const nextMeta = { ...configNode.meta, channelScope };
-                      setConfigNode({
-                        ...configNode,
-                        meta: nextMeta,
-                        config: formatDedupeConfig(nextMeta, activityNameMap),
-                      });
+                    onRow={(_, index) => {
+                      const i = index ?? 0;
+                      return {
+                        draggable: !canvasReadOnly,
+                        onDragStart: (e) => {
+                          e.dataTransfer.setData('text/plain', String(i));
+                          e.dataTransfer.effectAllowed = 'move';
+                        },
+                        onDragOver: (e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                        },
+                        onDrop: (e) => {
+                          e.preventDefault();
+                          const from = Number(e.dataTransfer.getData('text/plain'));
+                          const to = i;
+                          if (!Number.isFinite(from) || from === to) return;
+                          const next = [...rows];
+                          const [moved] = next.splice(from, 1);
+                          if (!moved) return;
+                          next.splice(to, 0, moved);
+                          updateRows(next);
+                        },
+                        style: { cursor: canvasReadOnly ? 'default' : 'grab' },
+                      };
                     }}
                   />
-                </Form.Item>
-              </>
-            ) : null}
+                  <Form.Item label="当前结果" style={{ marginTop: 16, marginBottom: 0 }}>
+                    {rows.length < 2 ? (
+                      <Typography.Text type="secondary">连入上游并调整优先级后，此处实时展示各路输出</Typography.Text>
+                    ) : (
+                      <div style={{ lineHeight: 1.8 }}>
+                        {rows.map((r, i) => {
+                          const out = String(r.outputName || r.sourceName || '').trim() || `第${i + 1}路`;
+                          if (i === 0) {
+                            return (
+                              <div key={r.sourceId}>
+                                {i + 1}. 「{out}」：基准保留
+                              </div>
+                            );
+                          }
+                          const higher = rows
+                            .slice(0, i)
+                            .map((x) => `「${String(x.outputName || x.sourceName).trim()}」`)
+                            .join('、');
+                          return (
+                            <div key={r.sourceId}>
+                              {i + 1}. 「{out}」：排除 {higher} 中重复人
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </Form.Item>
+                </>
+              );
+            })()}
           </Form>
         ) : configNode?.type === '开始' ? (
           <Form layout="vertical">
@@ -3932,7 +4984,13 @@ const ActivityDesign: React.FC = () => {
                 disabled={canvasReadOnly}
                 onChange={(e) => {
                   const execMode = String(e.target.value);
-                  const nextMeta = { ...configNode.meta, execMode };
+                  let nextMeta = { ...configNode.meta, execMode };
+                  if (execMode === 'periodic') {
+                    nextMeta = {
+                      ...nextMeta,
+                      ...clampPeriodExecAt(resolvePeriodExecAt(nextMeta)),
+                    };
+                  }
                   setConfigNode({
                     ...configNode,
                     meta: nextMeta,
@@ -4269,6 +5327,41 @@ const ActivityDesign: React.FC = () => {
                       </Radio>
                     </Space>
                   </Radio.Group>
+                </Form.Item>
+                <Form.Item
+                  label="每日执行时间"
+                  required
+                  extra={`固定时刻；须在 ${PERIOD_EXEC_EARLIEST}–${PERIOD_EXEC_LATEST} 内；${PERIOD_EXEC_LATEST} 至次日 ${PERIOD_EXEC_EARLIEST} 为睡眠时段，禁止周期触发发短信等触达。`}
+                >
+                  <TimePicker
+                    format="HH:mm"
+                    style={{ width: '100%' }}
+                    disabled={canvasReadOnly}
+                    allowClear={false}
+                    disabledTime={() => periodExecDisabledTime()}
+                    value={dayjs(
+                      resolvePeriodExecAt(configNode.meta),
+                      'HH:mm',
+                    )}
+                    onChange={(v) => {
+                      const raw = v ? v.format('HH:mm') : PERIOD_EXEC_DEFAULT;
+                      const win = clampPeriodExecAt(raw);
+                      if (
+                        parseHmToMinutes(raw) < parseHmToMinutes(PERIOD_EXEC_EARLIEST) ||
+                        parseHmToMinutes(raw) > parseHmToMinutes(PERIOD_EXEC_LATEST)
+                      ) {
+                        message.warning(
+                          `不可选睡眠时段，已自动限制在 ${PERIOD_EXEC_EARLIEST}–${PERIOD_EXEC_LATEST}`,
+                        );
+                      }
+                      const nextMeta = { ...configNode.meta, ...win };
+                      setConfigNode({
+                        ...configNode,
+                        meta: nextMeta,
+                        config: formatStartConfig(nextMeta),
+                      });
+                    }}
+                  />
                 </Form.Item>
                 <Form.Item label="执行时间范围" required>
                   <DatePicker.RangePicker

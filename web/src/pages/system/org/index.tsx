@@ -19,6 +19,7 @@ import { Button, Dropdown, Empty, Input, Modal, Space, Tag, Tooltip, Tree, messa
 import type { DataNode } from 'antd/es/tree';
 import type { MenuProps } from 'antd';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MaskedPhone, MaskedPhoneScope, maskPhoneDisplay } from '@/components/MaskedPhone';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import type { OrgNodeType, OrgPerson, OrgTreeNode } from '@/utils/systemAdminStore';
 import styles from './index.less';
@@ -268,8 +269,15 @@ const SystemOrgPage: React.FC = () => {
     {
       title: '手机号',
       dataIndex: 'phone',
-      width: 140,
+      width: 160,
       hideInSearch: true,
+      render: (_, row) => (
+        <MaskedPhone
+          rowKey={row.id}
+          masked={maskPhoneDisplay(row.phone)}
+          plain={row.phone}
+        />
+      ),
     },
     {
       title: '岗位',
@@ -306,7 +314,7 @@ const SystemOrgPage: React.FC = () => {
         <a key="edit" onClick={() => openEditPerson(row)}>
           编辑
         </a>,
-        <a key="del" onClick={() => handleDeletePerson(row)}>
+        <a key="del" style={{ color: '#ff4d4f' }} onClick={() => handleDeletePerson(row)}>
           删除
         </a>,
       ],
@@ -434,6 +442,7 @@ const SystemOrgPage: React.FC = () => {
               <Empty description="请选择左侧组织或部门，管理对应人员" />
             </div>
           ) : (
+            <MaskedPhoneScope>
             <ProTable<PersonRow>
               actionRef={actionRef}
               rowKey="id"
@@ -476,6 +485,7 @@ const SystemOrgPage: React.FC = () => {
                 })
               }
             />
+            </MaskedPhoneScope>
           )}
         </main>
       </div>

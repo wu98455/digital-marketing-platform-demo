@@ -5,12 +5,19 @@ import { history, request, useModel } from '@umijs/max';
 import { Button, Checkbox, Modal, Space, Tabs, Tag, Typography, message } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CenterTags from '@/components/CenterTags';
+import { PageLogicTitle } from '@/components/ModuleLogic';
 import { colorForGroup, flattenGroups, useTagCatalog } from '@/components/Tagging';
 import { CUSTOMER_TAG_DESCRIPTIONS } from '@/components/Tagging/catalogs';
 import type { CalcStatus } from '@/utils/asyncCalc';
 import { CALC_STATUS_TEXT } from '@/utils/asyncCalc';
 import { MARKETING_CENTERS } from '@/utils/centers';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import {
+  centersIntersect,
+  isResourceOwner,
+  sortByUpdatedDesc,
+} from '@/utils/resourceAccess';
+import { useAllowedCenters } from '@/utils/useAllowedCenters';
 import {
   getFavoriteTagKeys,
   getRecentTagKeys,
@@ -40,6 +47,7 @@ const TagListPage: React.FC = () => {
   const actionRef = useRef<ActionType | null>(null);
   const { initialState } = useModel('@@initialState');
   const username = initialState?.currentUser?.username as string | undefined;
+  const { centers: allowedCenters } = useAllowedCenters();
   const { getCatalog, deleteTag } = useTagCatalog();
   const catalog = getCatalog('customer');
   const categoryOptions = useMemo(() => {
@@ -131,7 +139,9 @@ const TagListPage: React.FC = () => {
       dataIndex: 'centerSearch',
       hideInTable: true,
       valueType: 'select',
-      valueEnum: Object.fromEntries(MARKETING_CENTERS.map((c) => [c, { text: c }])),
+      valueEnum: Object.fromEntries(
+        (allowedCenters.length ? allowedCenters : MARKETING_CENTERS).map((c) => [c, { text: c }]),
+      ),
     },
     {
       title: '计算状态',
@@ -246,17 +256,17 @@ const TagListPage: React.FC = () => {
       width: 110,
     },
     {
-      title: '创建时间',
-      dataIndex: 'createdAt',
-      search: false,
-      width: 170,
-    },
-    {
       title: '更新时间',
       dataIndex: 'updatedAt',
       search: false,
       width: 170,
       render: (_, row) => row.updatedAt || row.createdAt || '—',
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'createdAt',
+      search: false,
+      width: 170,
     },
     {
       title: '操作',
@@ -265,6 +275,7 @@ const TagListPage: React.FC = () => {
       fixed: 'right',
       render: (_, row) => {
         const status = row.calcStatus || 'success';
+        const mine = isResourceOwner(row.creator, username);
         if (status === 'calculating') {
           return (
             <Button type="link" size="small" loading disabled style={{ padding: 0 }}>
@@ -284,9 +295,11 @@ const TagListPage: React.FC = () => {
                 <Button type="primary" size="small" onClick={() => recalculate(row)}>
                   更新
                 </Button>
-                <Button danger size="small" onClick={() => removeRow(row)}>
-                  删除
-                </Button>
+                {mine ? (
+                  <Button danger size="small" onClick={() => removeRow(row)}>
+                    删除
+                  </Button>
+                ) : null}
               </Space>
             </Space>
           );
@@ -303,20 +316,24 @@ const TagListPage: React.FC = () => {
             >
               详情
             </a>
-            <a
-              onClick={() => {
-                pushRecentTag(row.group, row.tag, username);
-                history.push(
-                  `/tag-center/edit/${encodeURIComponent(row.group)}/${encodeURIComponent(row.tag)}`,
-                );
-              }}
-            >
-              编辑
-            </a>
+            {mine ? (
+              <a
+                onClick={() => {
+                  pushRecentTag(row.group, row.tag, username);
+                  history.push(
+                    `/tag-center/edit/${encodeURIComponent(row.group)}/${encodeURIComponent(row.tag)}`,
+                  );
+                }}
+              >
+                编辑
+              </a>
+            ) : null}
             <a onClick={() => recalculate(row)}>更新</a>
-            <a style={{ color: '#ff4d4f' }} onClick={() => removeRow(row)}>
-              删除
-            </a>
+            {mine ? (
+              <a style={{ color: '#ff4d4f' }} onClick={() => removeRow(row)}>
+                删除
+              </a>
+            ) : null}
           </Space>
         );
       },
@@ -339,11 +356,11 @@ const TagListPage: React.FC = () => {
         style={{ marginBottom: 8 }}
       />
       <ProTable<PersonTagRow>
-        headerTitle="人群标签"
+        headerTitle={<PageLogicTitle title="人群标签" moduleId="tag-list" />}
         actionRef={actionRef}
         rowKey="key"
         columns={columns}
-        params={{ tab, favTick, onlyMine }}
+        params={{ tab, favTick, onlyMine, allowedCentersKey: allowedCenters.join(',') }}
         search={listSearchProps}
         pagination={{
           ...listPagination,
@@ -449,6 +466,8 @@ const TagListPage: React.FC = () => {
             }
           });
           setHasCalculating(list.some((x) => x.calcStatus === 'calculating'));
+          // 仅展示与当前用户平台权限有交集的标签
+          list = list.filter((x) => centersIntersect(x.centers, allowedCenters));
           if (onlyMine && username) {
             list = list.filter((x) => x.creator === username);
           }
@@ -488,20 +507,14 @@ const TagListPage: React.FC = () => {
             const fav = new Set(getFavoriteTagKeys(username));
             list = list.filter((x) => fav.has(tagIdentity(x.group, x.tag)));
           } else if (tab === 'recent') {
-            const recent = getRecentTagKeys(username);
-            const order = new Map(recent.map((k, i) => [k, i]));
-            // 计算中的新建优先出现在最近
-            const calculating = list.filter((x) => x.calcStatus === 'calculating');
-            const rest = list
-              .filter((x) => x.calcStatus !== 'calculating')
-              .filter((x) => order.has(tagIdentity(x.group, x.tag)))
-              .sort(
-                (a, b) =>
-                  (order.get(tagIdentity(a.group, a.tag)) ?? 99) -
-                  (order.get(tagIdentity(b.group, b.tag)) ?? 99),
-              );
-            list = [...calculating, ...rest];
+            const recent = new Set(getRecentTagKeys(username));
+            // 计算中的新建始终出现在「最近常用」；其余仅保留最近使用过的
+            list = list.filter(
+              (x) =>
+                x.calcStatus === 'calculating' || recent.has(tagIdentity(x.group, x.tag)),
+            );
           }
+          list = sortByUpdatedDesc(list);
           return { data: list, success: true, total: list.length };
         }}
       />
