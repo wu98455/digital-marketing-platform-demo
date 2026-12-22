@@ -1,6 +1,11 @@
 import { systemAdminHandlers } from './systemAdminHandlers';
+import { isPeriodicStartNode } from './activityPeriodic';
+import { buildCopyActivityName, copyCanvasEdges, copyCanvasNodes } from './activityCopy';
+import { validateStartWindow } from './activityStartWindow';
 import { resolveSmsLibraryEntry, smsTemplateHandlers } from './smsTemplateStore';
-import { appendAudit, validateActivityApprover } from './systemAdminStore';
+import { localDate, localDateTime } from './localTime';
+import { appendAudit, getApproverOptionsForCreator, validateActivityApprover } from './systemAdminStore';
+import { isSameUser, userKeywordMatched } from './userDisplay';
 import {
   beginCalculating,
   loadPersistedJson,
@@ -14,11 +19,14 @@ import {
   samplesFromConditions,
   summarizeDimFilters,
   normalizeTagRuleConditions,
+  type DualModeTimeValue,
 } from './tagRuleTypes';
-import { MARKETING_CENTERS, mockOneId } from './centers';
+import { MARKETING_CENTERS, migrateCenterName, mockOneId } from './centers';
 import { DEMO_PRODUCT_IDS, demoHexId } from './demoIds';
 import { listSmsSendTasks } from './smsSendDetailStore';
 import { buildAnalyticsOverview } from './analyticsOverview';
+import { PRODUCT_SKU_TOTALS } from './productSkuStats';
+import { inferTagCenters } from '../components/Tagging/catalogs';
 
 /** 与 canvasReach.buildReachId 同口径，避免 utils→pages 反向依赖：活动ID + R + 短后缀 */
 function buildReachId(activityId: string, nodeId: string) {
@@ -67,12 +75,60 @@ const seedCenters = (i: number): string[] => {
   return [a];
 };
 
+/** 标签 key 稳定哈希，保证列表/详情无规则时 centers 一致 */
+const hashTagKey = (group: string, tag: string) => {
+  const key = `${group}::${tag}`;
+  let h = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    h = (h + key.charCodeAt(i) * (i + 1)) % 997;
+  }
+  return h;
+};
+
+const migrateCentersList = (centers?: string[] | null): string[] =>
+  (centers || []).map((c) => migrateCenterName(String(c))).filter(Boolean);
+
+/**
+ * 解析标签平台（与 person-tags 列表同口径）：
+ * 1) 名称语义推断（如「文旅荟」「乐和乐都」）优先，避免种子下标错配；
+ * 2) 否则有规则且规则带 centers → 用规则（并迁移旧名文旅惠→文旅荟）；
+ * 3) 再否则 seedCenters（规则用下标，无规则用 key 哈希）。
+ */
+const resolvePersonTagCenters = (group: string, tag: string): string[] => {
+  const inferred = inferTagCenters(tag);
+  if (inferred?.length) return inferred;
+  const ruleIdx = tagRules.findIndex(
+    (r) => r.targetTag.group === group && r.targetTag.tag === tag,
+  );
+  if (ruleIdx >= 0) {
+    const r = tagRules[ruleIdx];
+    if (r.centers?.length) return migrateCentersList(r.centers);
+    return seedCenters(ruleIdx);
+  }
+  return seedCenters(hashTagKey(group, tag));
+};
+
+/**
+ * 详情成员平台：只能是标签平台的非空子集；多平台标签时定期产出「一人多平台」。
+ */
+const memberCentersSubset = (i: number, pool: string[]): string[] => {
+  const p = (pool || []).map(String).filter(Boolean);
+  if (!p.length) return [CENTER_SEED[0]];
+  if (p.length === 1) return [p[0]];
+  const mod = i % 5;
+  if (mod === 0) return [...p];
+  if (mod === 1) return [p[0], p[1]];
+  if (mod === 2) return [p[0]];
+  if (mod === 3) return [p[1]];
+  return [p[p.length - 1]];
+};
+
 const CHANNEL_CODE_SEED = ['CH_WX_OA', 'CH_WX_MP', 'CH_SMS', 'CH_H5', 'CH_APP', 'CH_OFFLINE'] as const;
 const CHANNEL_NAME_SEED = [
   '山城工惠公众号',
   '长寿工惠小程序',
   '国企优品短信通道',
-  '文旅惠 H5',
+  '文旅荟 H5',
   '线下扫码点位',
   '乐和乐都投放号',
 ] as const;
@@ -202,7 +258,88 @@ const customers = Array.from({ length: 48 }).map((_, i) => {
   };
 });
 
-const memberTagStore: Record<string, { group: string; tag: string; source: string }[]> = {};
+const memberTagStore: Record<
+  string,
+  { group: string; tag: string; source: string; centers?: string[]; taggedAt?: string }[]
+> = {};
+
+type SecondaryTagMeta = {
+  group: '二次打标';
+  tag: string;
+  description?: string;
+  centers: string[];
+  creator: string;
+  createdAt: string;
+  updatedAt: string;
+  activityName: string;
+  count: number;
+  memberIds?: string[];
+  selectionToken?: string;
+  excludeMemberIds?: string[];
+};
+
+const LS_SECONDARY_TAGS = 'dm_secondary_tags_v1';
+const LS_SECONDARY_TAG_DELETED = 'dm_secondary_tags_deleted_v1';
+const SECONDARY_TAG_SEEDS: SecondaryTagMeta[] = [
+  {
+    group: '二次打标',
+    tag: '中秋短信触达成功人群',
+    description: '中秋团圆礼遇触达活动中，短信成功送达的人员。',
+    centers: ['文旅荟'],
+    creator: 'demo',
+    createdAt: '2026-10-12 10:20:00',
+    updatedAt: '2026-10-12 10:20:00',
+    activityName: '中秋团圆礼遇触达',
+    count: 1860,
+  },
+  {
+    group: '二次打标',
+    tag: '会员日优惠券已发放人群',
+    description: '国企优品会员日促销活动中，已成功发放会员日折扣券的人员。',
+    centers: ['国企优品'],
+    creator: 'WangSiyi',
+    createdAt: '2026-10-16 14:05:00',
+    updatedAt: '2026-10-16 14:05:00',
+    activityName: '国企优品会员日促销',
+    count: 920,
+  },
+  {
+    group: '二次打标',
+    tag: '沉默会员短信未送达',
+    description: '沉默大会员唤醒活动中，短信发送失败或未送达的人员。',
+    centers: ['长寿工惠', '山城工惠'],
+    creator: 'demo',
+    createdAt: '2026-10-20 09:40:00',
+    updatedAt: '2026-10-20 09:40:00',
+    activityName: '沉默大会员唤醒',
+    count: 138,
+  },
+];
+const secondaryTagDeleted = new Set(
+  loadPersistedJson<string[]>(LS_SECONDARY_TAG_DELETED, []).map((tag) => String(tag)),
+);
+let secondaryTags: SecondaryTagMeta[] = loadPersistedJson(LS_SECONDARY_TAGS, []);
+SECONDARY_TAG_SEEDS.forEach((seed) => {
+  if (!secondaryTagDeleted.has(seed.tag) && !secondaryTags.some((item) => item.tag === seed.tag)) {
+    secondaryTags.push(seed);
+  }
+});
+const persistSecondaryTags = () => savePersistedJson(LS_SECONDARY_TAGS, secondaryTags);
+const persistSecondaryTagDeleted = () =>
+  savePersistedJson(LS_SECONDARY_TAG_DELETED, Array.from(secondaryTagDeleted));
+if (secondaryTags.length) persistSecondaryTags();
+
+type SelectionSession = {
+  token: string;
+  activityId: string;
+  reachId?: string;
+  filters: Record<string, any>;
+  totalCount: number;
+  excludeMemberIds: string[];
+  createdAt: string;
+};
+const selectionSessions = new Map<string, SelectionSession>();
+let selectionSequence = 0;
 
 let tagRules: {
   id: string;
@@ -446,54 +583,25 @@ tagRules = tagRules.map((r) => ({
   ...r,
   conditions: normalizeTagRuleConditions(r.conditions),
 }));
-/** 老缓存补齐生日祝福标签 */
-if (
-  !tagRules.some(
-    (r) => r.id === 'RULE007' || (r.targetTag?.group === '关怀类' && r.targetTag?.tag === '生日祝福'),
-  )
-) {
-  tagRules = [
-    ...tagRules,
-    {
-      id: 'RULE007',
-      name: '生日祝福打标规则',
-      targetTag: { group: '关怀类', tag: '生日祝福' },
-      description: '会员生日按月份圈选（示意当月关怀）',
-      conditions: normalizeTagRuleConditions({
-        member: {
-          groups: [{ birthday: { mode: 'month', month: 9 }, __keys: ['birthday'] }],
-        },
-        order: { groups: [{}] },
-        product: { groups: [{}] },
-        combo: { groups: [{}] },
-        campaign: { groups: [{}] },
-        coupon: { groups: [{}] },
-        points: { groups: [{}] },
-        storedValue: { groups: [{}] },
-        userBehavior: { groups: [{}] },
-      }),
-      centers: seedCenters(1),
-      enabled: true,
-      creator: 'customer',
-      createdAt: '2026-09-20 09:00:00',
-      updatedAt: '2026-09-20 09:10:00',
-      lastRunCount: 28,
-      lastRunAt: '2026-09-20 09:10:00',
-      calcStatus: 'success',
-      calcApplied: true,
-    },
-  ];
-  savePersistedJson(LS_TAG_RULES, tagRules);
-}
 
 const persistTagRules = () => savePersistedJson(LS_TAG_RULES, tagRules);
 
 const resolveTagRule = (rule: (typeof tagRules)[number]) =>
   resolveCalcFields(rule, (draft) => {
-    const result = applyTagsToMembers(draft.targetTag, `规则:${draft.name}`, draft.conditions);
-    const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const legacyCenters = draft.centers?.length
+      ? draft.centers
+      : inferTagCenters(draft.targetTag.tag) || [];
+    const result = applyTagsToMembers(
+      draft.targetTag,
+      `规则:${draft.name}`,
+      draft.conditions,
+      undefined,
+      legacyCenters,
+    );
+    const ts = localDateTime();
     return {
       ...draft,
+      centers: result.centers,
       lastRunAt: ts,
       lastRunCount: result.count,
       updatedAt: ts,
@@ -512,24 +620,1150 @@ const resolveAllTagRules = () => {
   if (changed) persistTagRules();
 };
 
-function mergeMemberTag(id: string, inst: { group: string; tag: string; source: string }) {
+function mergeMemberTag(
+  id: string,
+  inst: { group: string; tag: string; source: string; centers?: string[]; taggedAt?: string },
+) {
   const prev = memberTagStore[id] || [];
   const key = `${inst.group}::${inst.tag}`;
   const next = prev.filter((t) => `${t.group}::${t.tag}` !== key);
-  next.push(inst);
+  next.push({
+    ...inst,
+    taggedAt:
+      inst.taggedAt ||
+      localDateTime(),
+  });
   memberTagStore[id] = next;
+}
+
+/** 按条件组匹配会员：组内平台取可命中会员，组间固定「或」并按会员去重。与正式打标同口径。 */
+function matchMembersByGroups(
+  conditions: Record<string, any>,
+  legacyCenters?: string[],
+  countOverride?: number,
+) {
+  const rawGroups = Array.isArray(conditions.ruleGroups) ? conditions.ruleGroups : [];
+  const activeGroups = rawGroups.filter((group: any) =>
+    (group.filters || []).some((filter: any) => filter?.dim && filter?.fieldKey),
+  );
+  const groups = activeGroups.length
+    ? activeGroups
+    : rawGroups.length
+      ? []
+      : [{ id: 'legacy-group', centers: legacyCenters || [], filters: [] }];
+  const matchedMembers = new Map<string, string[]>();
+  groups.forEach((group: any, groupIndex: number) => {
+    const centers = Array.isArray(group.centers)
+      ? group.centers.map(String).filter(Boolean)
+      : (legacyCenters || []).map(String).filter(Boolean);
+    if (!centers.length) return;
+    const eligible = customers.filter((customer) =>
+      (customer.centers || []).some((center) => centers.includes(center)),
+    );
+    if (!eligible.length) return;
+    const groupCount = Math.max(
+      1,
+      Math.min(
+        eligible.length,
+        countOverride ?? estimateTagCount({
+          ...conditions,
+          groupLogic: 'OR',
+          ruleGroups: [group],
+        }),
+      ),
+    );
+    // 将 Demo 命中样本分散到各组选中平台；组间固定 OR，按会员去重。
+    const start = (groupIndex * 7) % eligible.length;
+    for (let i = 0; i < groupCount; i += 1) {
+      const customer = eligible[(start + i) % eligible.length];
+      const scopedCenters = (customer.centers || []).filter((center) => centers.includes(center));
+      matchedMembers.set(
+        customer.id,
+        Array.from(new Set([...(matchedMembers.get(customer.id) || []), ...scopedCenters])),
+      );
+    }
+  });
+  return matchedMembers;
 }
 
 function applyTagsToMembers(
   targetTag: { group: string; tag: string },
   source: string,
   conditions: Record<string, any>,
+  countOverride?: number,
+  legacyCenters?: string[],
 ) {
-  const count = estimateTagCount(conditions);
-  const ids = Array.from({ length: count }, (_, i) => `c${i + 1}`);
-  ids.forEach((id) => mergeMemberTag(id, { ...targetTag, source }));
-  return { count, ids };
+  // 重算覆盖旧命中，确保改平台后旧平台会员不残留该标签。
+  Object.keys(memberTagStore).forEach((memberId) => {
+    memberTagStore[memberId] = (memberTagStore[memberId] || []).filter(
+      (item) => item.group !== targetTag.group || item.tag !== targetTag.tag,
+    );
+  });
+  const matchedMembers = matchMembersByGroups(conditions, legacyCenters, countOverride);
+  const taggedAt = localDateTime();
+
+  matchedMembers.forEach((centers, id) => {
+    mergeMemberTag(id, {
+      ...targetTag,
+      source,
+      centers,
+      taggedAt,
+    });
+  });
+  const memberCenters = Array.from(
+    new Set(Array.from(matchedMembers.values()).flatMap((centers) => centers)),
+  );
+  return {
+    count: countOverride ?? matchedMembers.size,
+    ids: Array.from(matchedMembers.keys()),
+    centers: memberCenters,
+  };
 }
+
+function seedAppliedRuleMembers() {
+  tagRules.forEach((rule, index) => {
+    if (!rule.calcApplied || !rule.lastRunCount) return;
+    const exists = Object.values(memberTagStore).some((list) =>
+      list.some((item) => item.group === rule.targetTag.group && item.tag === rule.targetTag.tag),
+    );
+    if (exists) return;
+    const centers = rule.centers?.length
+      ? rule.centers
+      : resolvePersonTagCenters(rule.targetTag.group, rule.targetTag.tag) || [seedCenters(index)[0]];
+    const normalized = normalizeTagRuleConditions(rule.conditions);
+    const migrated = withPlatformScopes(normalized, centers);
+    applyTagsToMembers(
+      rule.targetTag,
+      `规则:${rule.name}`,
+      migrated,
+      undefined,
+      centers,
+    );
+  });
+}
+
+function withPlatformScopes(conditions: Record<string, any>, centers: string[]) {
+  return {
+    ...conditions,
+    groupLogic: 'OR',
+    dimLogic: 'OR',
+    ruleGroups: (conditions.ruleGroups || []).map((group: any) => ({
+      ...group,
+      centers: Array.isArray(group.centers) && group.centers.length ? group.centers : [...centers],
+    })),
+  };
+}
+
+seedAppliedRuleMembers();
+
+function matchedMemberCenters(group: string, tag: string, scopeCenters?: string[]): string[] {
+  const centers = new Set<string>();
+  Object.entries(memberTagStore).forEach(([memberId, instances]) => {
+    const hit = instances.find((item) => item.group === group && item.tag === tag);
+    if (!hit) return;
+    const customer = customers.find((row) => row.id === memberId);
+    (hit.centers?.length ? hit.centers : customer?.centers || []).forEach((center) => centers.add(center));
+  });
+  const list = Array.from(centers);
+  // 平台列口径：实际命中会员的平台 ∩ 规则第二步所选平台 → 至少 0 个，最多等于所选平台数
+  const scope = (scopeCenters || []).map(String).filter(Boolean);
+  return scope.length ? list.filter((center) => scope.includes(center)) : list;
+}
+
+/**
+ * 规则第二步（条件组）所选平台并集；老规则没有组级平台时退回规则级平台。
+ * 列表 / 详情的「平台」列以此为上界。
+ */
+function ruleScopeCenters(rule?: {
+  conditions?: Record<string, any>;
+  centers?: string[];
+}): string[] {
+  if (!rule) return [];
+  const groups = Array.isArray(rule.conditions?.ruleGroups) ? rule.conditions.ruleGroups : [];
+  const groupCenters = Array.from(
+    new Set<string>(
+      groups.flatMap((group: any) =>
+        Array.isArray(group?.centers) ? group.centers.map(String).filter(Boolean) : [],
+      ),
+    ),
+  );
+  return groupCenters.length ? groupCenters : (rule.centers || []).map(String).filter(Boolean);
+}
+
+/** 相对时间：过去 N 天（含今天） */
+function relativePastDays(days: number): DualModeTimeValue {
+  return {
+    mode: 'relative',
+    relative: {
+      start: { direction: 'before', amount: days, unit: 'day', time: '00:00:00' },
+      end: { direction: 'before', amount: 0, unit: 'day', time: '23:59:59' },
+    },
+  };
+}
+
+/** 相对时间：过去 N 个月（含今天） */
+function relativePastMonths(months: number): DualModeTimeValue {
+  return {
+    mode: 'relative',
+    relative: {
+      start: {
+        direction: 'before',
+        amount: months,
+        unit: 'month',
+        dayOfMonth: 1,
+        time: '00:00:00',
+      },
+      end: { direction: 'before', amount: 0, unit: 'day', time: '23:59:59' },
+    },
+  };
+}
+
+/** 相对时间：未来 N 天内（即将到期） */
+function relativeNextDays(days: number): DualModeTimeValue {
+  return {
+    mode: 'relative',
+    relative: {
+      start: { direction: 'after', amount: 0, unit: 'day', time: '00:00:00' },
+      end: { direction: 'after', amount: days, unit: 'day', time: '23:59:59' },
+    },
+  };
+}
+
+function emptyRuleDims(partial: Record<string, any> = {}) {
+  return {
+    member: { groups: [{}] },
+    order: { groups: [{}] },
+    product: { groups: [{}] },
+    combo: { groups: [{}] },
+    campaign: { groups: [{}] },
+    coupon: { groups: [{}] },
+    points: { groups: [{}] },
+    storedValue: { groups: [{}] },
+    userBehavior: { groups: [{}] },
+    ...partial,
+  };
+}
+
+/** 多维/多组条件默认组间「且」（emptyRuleDims 迁成 ruleGroups 后默认 OR） */
+function andRuleDims(partial: Record<string, any> = {}) {
+  return {
+    ...emptyRuleDims(partial),
+    groupLogic: 'AND' as const,
+    dimLogic: 'AND' as const,
+  };
+}
+
+/** 注册地区：重庆市全部示意叶子（Cascader SHOW_CHILD 需叶子路径） */
+const REGION_CHONGQING_LEAVES: string[][] = [
+  ['重庆市', '渝中区', '解放碑街道'],
+  ['重庆市', '渝中区', '上清寺街道'],
+  ['重庆市', '江北区', '观音桥街道'],
+  ['重庆市', '江北区', '华新街街道'],
+  ['重庆市', '南岸区', '南坪街道'],
+  ['重庆市', '南岸区', '弹子石街道'],
+];
+
+/** 注册地区：川 / 渝 / 贵示意叶子 */
+const REGION_CHUAN_YU_GUI_LEAVES: string[][] = [
+  ...REGION_CHONGQING_LEAVES,
+  ['四川省', '成都市', '武侯区'],
+  ['四川省', '成都市', '锦江区'],
+  ['贵州省', '贵阳市', '南明区'],
+  ['贵州省', '贵阳市', '云岩区'],
+];
+
+/**
+ * 种子打标规则与标签语义对齐（每次加载覆盖同 id / 同 targetTag 的条件）。
+ * 【约束】「已购 A 未购 B」类差集：Demo 条件无负向「未购买」算子，条件只配已购侧，描述中注明未购侧。
+ */
+function syncSeedTagRules() {
+  type SeedDef = {
+    id: string;
+    name: string;
+    targetTag: { group: string; tag: string };
+    description: string;
+    conditions: Record<string, any>;
+    centers?: string[];
+    creator?: string;
+    lastRunCount?: number;
+    createdAt?: string;
+  };
+
+  const defs: SeedDef[] = [
+    {
+      id: 'RULE001',
+      name: '近90天订单金额大于等于500打标规则',
+      targetTag: { group: '消费类', tag: '近90天订单金额大于等于500' },
+      description: '近 90 天订单成交金额大于等于 500',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'summaryOrderAmount'],
+              createTimeRange: relativePastDays(90),
+              summaryOrderAmount: { op: 'GREATER_THAN_OR_EQUAL', value: 500 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 18,
+    },
+    {
+      id: 'RULE002',
+      name: '领取过召回券未核销打标规则',
+      targetTag: { group: '消费类', tag: '领取过召回券未核销' },
+      description: '领取召回券且核销状态为未核销',
+      conditions: emptyRuleDims({
+        coupon: {
+          groups: [
+            {
+              __keys: ['couponNames', 'writeOffStatus'],
+              couponNames: ['召回券'],
+              writeOffStatus: '未核销',
+            },
+          ],
+        },
+      }),
+      creator: 'WangSiyi',
+      lastRunCount: 12,
+    },
+    {
+      id: 'RULE003',
+      name: '近7天登录次数大于3次打标规则',
+      targetTag: { group: '行为类', tag: '近7天登录次数大于3次' },
+      description: '近 7 天总访问次数大于 3（按天去重）',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange', 'totalVisitCount'],
+              timeRange: relativePastDays(7),
+              totalVisitCount: { op: 'GREATER_THAN', value: 3 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 26,
+    },
+    {
+      id: 'RULE004',
+      name: '优品卡余额大于100打标规则',
+      targetTag: { group: '消费类', tag: '优品卡余额大于100' },
+      description: '储值卡余额大于 100（会员维可用余额）',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['storedValueBalance'],
+              storedValueBalance: { op: 'GREATER_THAN', value: 100 },
+            },
+          ],
+        },
+      }),
+      creator: 'JiangYajuan',
+      lastRunCount: 9,
+    },
+    {
+      id: 'RULE005',
+      name: '端午重宾粽礼意向打标规则',
+      targetTag: { group: '节日', tag: '端午重宾粽礼意向' },
+      description: '浏览或加购重宾粽礼相关商品（端午场景）',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['browseProducts', 'cartProducts'],
+              browseProducts: [{ id: 'p1', name: '重宾粽礼寻香蒲' }],
+              cartProducts: [{ id: 'p1', name: '重宾粽礼寻香蒲' }],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 15,
+    },
+    {
+      id: 'RULE006',
+      name: 'VIP001会员打标规则',
+      targetTag: { group: '基础属性', tag: 'VIP001会员' },
+      description: '会员等级为雾都新手（示意 VIP001）',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [{ __keys: ['memberLevels'], memberLevels: ['雾都新手'] }],
+        },
+      }),
+      creator: 'WangSiyi',
+      lastRunCount: 42,
+    },
+    {
+      id: 'RULE007',
+      name: '生日祝福打标规则',
+      targetTag: { group: '关怀类', tag: '生日祝福' },
+      description: '会员生日按月份圈选（示意当月关怀）',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [{ __keys: ['birthday'], birthday: { mode: 'month', month: 9 } }],
+        },
+      }),
+      creator: 'customer',
+      lastRunCount: 28,
+      createdAt: '2026-09-20 09:00:00',
+    },
+    {
+      id: 'RULE008',
+      name: '优惠券即将到期打标规则',
+      targetTag: { group: '活动类', tag: '优惠券即将到期' },
+      description: '持有未核销且未来 7 天内到期的优惠券',
+      conditions: emptyRuleDims({
+        coupon: {
+          groups: [
+            {
+              __keys: ['writeOffStatus', 'expireTime'],
+              writeOffStatus: '未核销',
+              expireTime: relativeNextDays(7),
+            },
+          ],
+        },
+      }),
+      centers: ['长寿工惠', '山城工惠', '文旅荟'],
+      lastRunCount: 48,
+      createdAt: '2026-10-20 11:00:00',
+    },
+    // —— 图中新增：消费类 ——
+    {
+      id: 'RULE009',
+      name: '近一年购买过乐和乐都门票打标规则',
+      targetTag: { group: '消费类', tag: '近一年购买过乐和乐都门票' },
+      description: '近一年内购买过乐和乐都门票',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '乐和乐都',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 36,
+    },
+    {
+      id: 'RULE010',
+      name: '近一年有亲子类产品购买打标规则',
+      targetTag: { group: '消费类', tag: '近一年有亲子类产品购买' },
+      description: '近一年有亲子类产品购买记录（如动物园、乐园亲子票）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '亲子',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 32,
+    },
+    {
+      id: 'RULE011',
+      name: '近一年金刀峡溪降未购阿依河漂流打标规则',
+      targetTag: { group: '消费类', tag: '近一年金刀峡溪降未购阿依河漂流' },
+      description:
+        '近一年购买过金刀峡溪降（Demo 无「未购买」负向算子，条件配已购溪降；正式差集待确认）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '金刀峡溪降',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 22,
+    },
+    {
+      id: 'RULE012',
+      name: '近一年阿依河漂流未购金刀峡溪降打标规则',
+      targetTag: { group: '消费类', tag: '近一年阿依河漂流未购金刀峡溪降' },
+      description:
+        '近一年购买过阿依河漂流（Demo 无「未购买」负向算子，条件配已购漂流；正式差集待确认）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '阿依河漂流',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 20,
+    },
+    {
+      id: 'RULE013',
+      name: '近一年购买过温泉或水世界打标规则',
+      targetTag: { group: '消费类', tag: '近一年购买过温泉或水世界' },
+      description: '近一年内购买过温泉或水世界产品',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '温泉',
+            },
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '水世界',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 28,
+    },
+    {
+      id: 'RULE014',
+      name: '近两月优品值到账且有消费打标规则',
+      targetTag: { group: '消费类', tag: '近两月优品值到账且有消费' },
+      description: '最近两个月有优品值（储值）充值到账，且有消费操作',
+      conditions: andRuleDims({
+        storedValue: {
+          groups: [
+            {
+              __keys: ['operateTimeRange', 'rechargeType'],
+              operateTimeRange: relativePastMonths(2),
+              rechargeType: '充值',
+            },
+            {
+              __keys: ['operateTimeRange', 'operateTypes'],
+              operateTimeRange: relativePastMonths(2),
+              operateTypes: ['消费'],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 24,
+    },
+    {
+      id: 'RULE015',
+      name: '文旅荟有酒店类订单打标规则',
+      targetTag: { group: '消费类', tag: '文旅荟有酒店类订单' },
+      description:
+        '文旅荟平台下有酒店类订单（订单来源仅线上/线下，平台用标签 centers 圈定）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['productCategory'],
+              productCategory: ['酒店类'],
+            },
+          ],
+        },
+      }),
+      centers: ['文旅荟'],
+      lastRunCount: 30,
+    },
+    {
+      id: 'RULE016',
+      name: '购乐和乐都门票未购金刀峡门票打标规则',
+      targetTag: { group: '消费类', tag: '购乐和乐都门票未购金刀峡门票' },
+      description:
+        '买过乐和乐都门票（Demo 无「未购买」负向算子，条件配已购乐和乐都；正式差集待确认）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['productNameKeyword'],
+              productNameKeyword: '乐和乐都',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 26,
+    },
+    {
+      id: 'RULE017',
+      name: '近一年购水乐园或温泉门票打标规则',
+      targetTag: { group: '消费类', tag: '近一年购水乐园或温泉门票' },
+      description: '近一年买过水乐园或者温泉类门票',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '水世界',
+            },
+            {
+              __keys: ['createTimeRange', 'productNameKeyword'],
+              createTimeRange: relativePastMonths(12),
+              productNameKeyword: '温泉',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 27,
+    },
+    {
+      id: 'RULE018',
+      name: '近一年订单数大于2且登录文旅荟且川渝贵打标规则',
+      targetTag: { group: '消费类', tag: '近一年订单数大于2且登录文旅荟且川渝贵' },
+      description:
+        '近一年订单数大于 2，且近一年访问过小程序，且注册地区为川/渝/贵；标签平台限定文旅荟',
+      conditions: andRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'purchaseOrderCount'],
+              createTimeRange: relativePastMonths(12),
+              purchaseOrderCount: { op: 'GREATER_THAN', value: 2 },
+            },
+          ],
+        },
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange'],
+              timeRange: relativePastMonths(12),
+            },
+          ],
+        },
+        member: {
+          groups: [
+            {
+              __keys: ['regionPath'],
+              regionPath: REGION_CHUAN_YU_GUI_LEAVES,
+            },
+          ],
+        },
+      }),
+      centers: ['文旅荟'],
+      lastRunCount: 19,
+    },
+    // —— 图中新增：行为类 ——
+    {
+      id: 'RULE019',
+      name: '近一年登录小程序且积分大于10打标规则',
+      targetTag: { group: '行为类', tag: '近一年登录小程序且积分大于10' },
+      description: '近一年内有访问小程序，且当前可用积分大于 10（组间且）',
+      conditions: andRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange'],
+              timeRange: relativePastMonths(12),
+            },
+          ],
+        },
+        member: {
+          groups: [
+            {
+              __keys: ['availablePoints'],
+              availablePoints: { op: 'GREATER_THAN', value: 10 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 40,
+    },
+    {
+      id: 'RULE020',
+      name: '注册后一年内登录过小程序打标规则',
+      targetTag: { group: '行为类', tag: '注册后一年内登录过小程序' },
+      description: '注册时间在近一年内，且同期有访问小程序（组间且）',
+      conditions: andRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['registrationRange'],
+              registrationRange: relativePastMonths(12),
+            },
+          ],
+        },
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange'],
+              timeRange: relativePastMonths(12),
+            },
+          ],
+        },
+      }),
+      lastRunCount: 35,
+    },
+    {
+      id: 'RULE021',
+      name: '近三个月浏览过景区或酒店打标规则',
+      targetTag: { group: '行为类', tag: '近三个月浏览过景区或酒店' },
+      description: '近三个月浏览过景区门票或酒店住宿相关商品详情（组内或）',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange', 'browseProducts'],
+              timeRange: relativePastMonths(3),
+              browseProducts: [
+                { id: 'scenic_ticket', name: '景区门票详情' },
+                { id: 'hotel_stay', name: '酒店住宿详情' },
+              ],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 33,
+    },
+    {
+      id: 'RULE022',
+      name: '近30天登录过文旅荟打标规则',
+      targetTag: { group: '行为类', tag: '近30天登录过文旅荟' },
+      description: '近 90 天访问过小程序；标签平台限定文旅荟',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['timeRange'],
+              timeRange: relativePastDays(30),
+            },
+          ],
+        },
+      }),
+      centers: ['文旅荟'],
+      lastRunCount: 45,
+    },
+    // —— 图中新增：活动类 / 基础属性 ——
+    {
+      id: 'RULE023',
+      name: '参与过音乐节端午龙舟新春许愿打标规则',
+      targetTag: { group: '活动类', tag: '参与过音乐节端午龙舟新春许愿' },
+      description: '参与过音乐节、端午龙舟赛、新春许愿等过往专题（是否参与=是）',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames', 'hasParticipated'],
+              specialNames: ['山城音乐节', '端午龙舟赛', '新春许愿'],
+              hasParticipated: '是',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 29,
+    },
+    {
+      id: 'RULE024',
+      name: '家庭或情侣标签用户打标规则',
+      targetTag: { group: '基础属性', tag: '家庭或情侣标签用户' },
+      description: '订单商品标签命中「亲子家庭」或「情侣出行」客群（组间或）',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['productTags'],
+              productTags: [['客群适配', '亲子家庭']],
+            },
+            {
+              __keys: ['productTags'],
+              productTags: [['客群适配', '情侣出行']],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 21,
+    },
+    {
+      id: 'RULE025',
+      name: '年龄18至35岁且注册重庆打标规则',
+      targetTag: { group: '基础属性', tag: '年龄18至35岁且注册重庆' },
+      description: '年龄 18～35 岁且注册地区为重庆（组内且）',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['age', 'regionPath'],
+              age: { op: 'BETWEEN', min: 18, max: 35 },
+              regionPath: REGION_CHONGQING_LEAVES,
+            },
+          ],
+        },
+      }),
+      lastRunCount: 38,
+    },
+    // —— 原目录补齐 ——
+    {
+      id: 'RULE026',
+      name: '近7天有登录打标规则',
+      targetTag: { group: '行为类', tag: '近7天有登录' },
+      description: '近 7 天存在登录行为',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [{ __keys: ['timeRange'], timeRange: relativePastDays(7) }],
+        },
+      }),
+      lastRunCount: 50,
+    },
+    {
+      id: 'RULE027',
+      name: '浏览过景区门票详情打标规则',
+      targetTag: { group: '行为类', tag: '浏览过景区门票详情' },
+      description: '浏览页面包含景区门票详情',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['browseProducts'],
+              browseProducts: [{ id: 'scenic_ticket', name: '景区门票详情' }],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 31,
+    },
+    {
+      id: 'RULE028',
+      name: '加购过乐园年卡打标规则',
+      targetTag: { group: '行为类', tag: '加购过乐园年卡' },
+      description: '加购商品包含乐和乐都双主题乐园年卡',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['cartProducts'],
+              cartProducts: [{ id: 'lehe_year', name: '乐和乐都双主题乐园年卡' }],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 17,
+    },
+    {
+      id: 'RULE029',
+      name: '分享过五一活动页打标规则',
+      targetTag: { group: '行为类', tag: '分享过五一活动页' },
+      description: '分享活动包含五一活动分享页',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames', 'hasParticipated'],
+              specialNames: ['五一活动分享页'],
+              hasParticipated: '是',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 14,
+    },
+    {
+      id: 'RULE030',
+      name: '近30天下单次数大于等于2打标规则',
+      targetTag: { group: '消费类', tag: '近30天下单次数大于等于2' },
+      description: '近 90 天下单次数大于等于 2',
+      conditions: emptyRuleDims({
+        order: {
+          groups: [
+            {
+              __keys: ['createTimeRange', 'purchaseOrderCount'],
+              createTimeRange: relativePastDays(30),
+              purchaseOrderCount: { op: 'GREATER_THAN_OR_EQUAL', value: 2 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 23,
+    },
+    {
+      id: 'RULE031',
+      name: '优惠券使用数量大于等于2打标规则',
+      targetTag: { group: '消费类', tag: '优惠券使用数量大于等于2' },
+      description:
+        '优惠券核销状态为已核销（Demo 无「使用张数」算子，用已核销近似「使用过」）',
+      conditions: emptyRuleDims({
+        coupon: {
+          groups: [
+            {
+              __keys: ['writeOffStatus'],
+              writeOffStatus: '已核销',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 16,
+    },
+    {
+      id: 'RULE032',
+      name: '可用积分大于等于1000打标规则',
+      targetTag: { group: '消费类', tag: '可用积分大于等于1000' },
+      description: '可用积分余额大于等于 1000',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['availablePoints'],
+              availablePoints: { op: 'GREATER_THAN_OR_EQUAL', value: 1000 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 11,
+    },
+    {
+      id: 'RULE033',
+      name: '参与过金刀峡暑期专题打标规则',
+      targetTag: { group: '活动类', tag: '参与过金刀峡暑期专题' },
+      description: '参与专题名称含金刀峡暑期亲子专题',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames', 'hasParticipated'],
+              specialNames: ['金刀峡暑期亲子专题'],
+              hasParticipated: '是',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 18,
+    },
+    {
+      id: 'RULE034',
+      name: '参与过国企优品会员日打标规则',
+      targetTag: { group: '活动类', tag: '参与过国企优品会员日' },
+      description: '参与专题名称含国企优品会员日投放',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames', 'hasParticipated'],
+              specialNames: ['国企优品会员日投放'],
+              hasParticipated: '是',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 15,
+    },
+    {
+      id: 'RULE035',
+      name: '触达渠道含小程序打标规则',
+      targetTag: { group: '活动类', tag: '触达渠道含小程序' },
+      description: '专题活动标签「触达渠道 / 小程序」',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['campaignTags'],
+              campaignTags: [['触达渠道', '小程序']],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 44,
+    },
+    {
+      id: 'RULE036',
+      name: '专题状态为进行中打标规则',
+      targetTag: { group: '活动类', tag: '专题状态为进行中' },
+      description: '专题状态为进行中',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['activityStatus'],
+              activityStatus: ['进行中'],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 25,
+    },
+    {
+      id: 'RULE037',
+      name: '领取过会员日专属券打标规则',
+      targetTag: { group: '活动类', tag: '领取过会员日专属券' },
+      description: '领取优惠券名称含会员日专属券',
+      conditions: emptyRuleDims({
+        coupon: {
+          groups: [
+            {
+              __keys: ['couponNames'],
+              couponNames: ['会员日专属券'],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 13,
+    },
+    {
+      id: 'RULE038',
+      name: '中秋联票关注打标规则',
+      targetTag: { group: '节日', tag: '中秋联票关注' },
+      description: '关注或浏览中秋景区联票相关专题',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames'],
+              specialNames: ['中秋景区联票节'],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 12,
+    },
+    {
+      id: 'RULE039',
+      name: '春节出游意向打标规则',
+      targetTag: { group: '节日', tag: '春节出游意向' },
+      description: '浏览线路/乐园类目且发生在春节出行意向场景',
+      conditions: emptyRuleDims({
+        userBehavior: {
+          groups: [
+            {
+              __keys: ['browseProducts'],
+              browseProducts: [{ id: 'spring_tour', name: '春节出游线路' }],
+            },
+          ],
+        },
+      }),
+      lastRunCount: 10,
+    },
+    {
+      id: 'RULE040',
+      name: '五一活动分享未下单打标规则',
+      targetTag: { group: '节日', tag: '五一活动分享未下单' },
+      description: '分享过五一活动页且近 90 天无成交订单（演示按专题参与圈选）',
+      conditions: emptyRuleDims({
+        campaign: {
+          groups: [
+            {
+              __keys: ['specialNames', 'hasParticipated'],
+              specialNames: ['五一活动分享页'],
+              hasParticipated: '是',
+            },
+          ],
+        },
+      }),
+      lastRunCount: 9,
+    },
+    {
+      id: 'RULE041',
+      name: 'VIP002会员打标规则',
+      targetTag: { group: '基础属性', tag: 'VIP002会员' },
+      description: '会员等级为山城达人（示意 VIP002）',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [{ __keys: ['memberLevels'], memberLevels: ['山城达人'] }],
+        },
+      }),
+      lastRunCount: 34,
+    },
+    {
+      id: 'RULE042',
+      name: '性别为女打标规则',
+      targetTag: { group: '基础属性', tag: '性别为女' },
+      description: '性别等于女',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [{ __keys: ['gender'], gender: '女' }],
+        },
+      }),
+      lastRunCount: 55,
+    },
+    {
+      id: 'RULE043',
+      name: '年龄25至35岁打标规则',
+      targetTag: { group: '基础属性', tag: '年龄25至35岁' },
+      description: '年龄介于 25 至 35 岁',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['age'],
+              age: { op: 'BETWEEN', min: 25, max: 35 },
+            },
+          ],
+        },
+      }),
+      lastRunCount: 41,
+    },
+    {
+      id: 'RULE044',
+      name: '注册地区为重庆打标规则',
+      targetTag: { group: '基础属性', tag: '注册地区为重庆' },
+      description: '注册省市区包含重庆',
+      conditions: emptyRuleDims({
+        member: {
+          groups: [
+            {
+              __keys: ['regionPath'],
+              regionPath: REGION_CHONGQING_LEAVES,
+            },
+          ],
+        },
+      }),
+      lastRunCount: 60,
+    },
+  ];
+
+  let changed = false;
+  defs.forEach((def, i) => {
+    const conditions = normalizeTagRuleConditions(def.conditions);
+    const demoCount = def.lastRunCount ?? Math.max(8, estimateTagCount(conditions));
+    const centers = migrateCentersList(
+      def.centers?.length
+        ? def.centers
+        : inferTagCenters(def.targetTag.tag) ?? seedCenters(i),
+    );
+    const idx = tagRules.findIndex(
+      (r) =>
+        r.id === def.id ||
+        (r.targetTag?.group === def.targetTag.group && r.targetTag?.tag === def.targetTag.tag),
+    );
+    const base = {
+      id: def.id,
+      name: def.name,
+      targetTag: def.targetTag,
+      description: def.description,
+      conditions,
+      centers,
+      enabled: true,
+      creator: def.creator || 'demo',
+      createdAt: def.createdAt || `2026-08-${String((i % 27) + 1).padStart(2, '0')} 10:00:00`,
+      updatedAt: '2026-10-22 14:00:00',
+      lastRunCount: demoCount,
+      lastRunAt: '2026-10-22 14:00:00',
+      calcStatus: 'success' as const,
+      calcApplied: true,
+    };
+    if (idx >= 0) {
+      tagRules[idx] = { ...tagRules[idx], ...base };
+    } else {
+      tagRules.push(base);
+    }
+    changed = true;
+    /** 种子打标时间：规则序号越大越新，便于列表「最近 3 个」与详情倒序演示 */
+    const day = Math.min(22, 1 + Math.floor(i / 2));
+    const taggedAt = `2026-10-${String(day).padStart(2, '0')} ${String(8 + (i % 12)).padStart(2, '0')}:${String(
+      (i * 7) % 60,
+    ).padStart(2, '0')}:00`;
+    Array.from({ length: demoCount }, (_, j) => `c${j + 1}`).forEach((id) =>
+      mergeMemberTag(id, {
+        group: def.targetTag.group,
+        tag: def.targetTag.tag,
+        source: `规则:${def.name}`,
+        taggedAt,
+      }),
+    );
+  });
+  if (changed) persistTagRules();
+}
+
+syncSeedTagRules();
 
 const CROWD_DESC_BY_ID: Record<string, string> = {
   '241075': '国企优品高客单与复购会员，用于会员日投放与专属礼遇触达',
@@ -794,7 +2028,7 @@ const resolveCrowd = (crowd: (typeof crowds)[number]) =>
     const fromTags = estimateCrowdSize(include, exclude);
     const fromCond = estimateTagCount(draft.conditions || {});
     const count = fromTags || fromCond || draft.count || 200;
-    const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const ts = localDateTime();
     return {
       ...draft,
       count,
@@ -822,7 +2056,7 @@ const shopTags = Array.from({ length: 12 }).map((_, i) => ({
     ['亲子家庭', '复购顾客', '高价值会员', '节庆礼赠', '景区打卡', '新客礼遇'][i % 6] +
     (i > 5 ? `-${i}` : ''),
   type: ['手工标签', '规则标签'][i % 2],
-  group: ['惠游重庆', '国企优品', '文旅惠', '重庆文旅集团大会员'][i % 4],
+  group: ['惠游重庆', '国企优品', '文旅荟', '重庆文旅集团大会员'][i % 4],
   operateType: ['自营', '三方'][i % 2],
   syncStatus: ['未同步', '同步成功', '未同步'][i % 3],
   desc: ['消费偏好客群识别', '新客识别', '沉默客召回', '营销互动识别'][i % 4],
@@ -860,9 +2094,9 @@ const importBatches = Array.from({ length: 8 }).map((_, i) => ({
   id: `ib${i + 1}`,
   batchNo: `IMP202607${String(10 + i).padStart(2, '0')}`,
   level: ['店铺标签', '全渠道标签'][i % 2],
-  platform: ['全部平台', '文旅惠', '惠游重庆'][i % 3],
+  platform: ['全部平台', '文旅荟', '惠游重庆'][i % 3],
   store: ['乐和乐都旗舰店', '惠游重庆', '--'][i % 3],
-  group: ['惠游重庆', '国企优品', '文旅惠', '重庆文旅集团大会员'][i % 4],
+  group: ['惠游重庆', '国企优品', '文旅荟', '重庆文旅集团大会员'][i % 4],
   matchKey: ['手机号', '全渠道客户ID', '平台账号'][i % 3],
   status: ['成功', '失败', '处理中', '成功'][i % 4],
   successCount: 100 + i * 10,
@@ -976,7 +2210,7 @@ const taggingTasks = Array.from({ length: 6 }).map((_, i) => ({
   batchNo: `IMP202607${String(10 + i).padStart(2, '0')}`,
 }));
 
-const ACTIVITY_STATUSES = ['草稿', '待审批', '已通过', '进行中', '已暂停', '已结束', '已驳回'] as const;
+const ACTIVITY_STATUSES = ['草稿', '待审批', '已通过', '进行中', '已结束', '已驳回'] as const;
 const APPROVER_POOL = ['demo', 'WangSiyi', 'JiangYajuan'];
 
 type DesignNode = {
@@ -998,6 +2232,24 @@ type DesignEdge = {
   label?: string;
 };
 
+/**
+ * 运行结果指标口径：按触达方式区分
+ * - sms-no-link：短信未带短链，访问/参与/下单无法归因，均显示 --
+ * - sms-link：短信带短链，访问=点链接、参与=点击后有交互、下单=点链接且下单
+ * - coupon：访问小程序 / 核销 / 订单人数 / 订单金额
+ * - points / recharge：访问小程序 / 订单人数 / 订单金额
+ * - generic：未指定时的旧口径（选人/触发/访问/参与/下单）
+ * - multi-reach：多触达混排，全部触达按人去重合计，各触达 tab 用自身口径
+ */
+type ReportProfile =
+  | 'sms-no-link'
+  | 'sms-link'
+  | 'coupon'
+  | 'points'
+  | 'recharge'
+  | 'generic'
+  | 'multi-reach';
+
 type ActivityRow = {
   id: string;
   name: string;
@@ -1005,8 +2257,10 @@ type ActivityRow = {
   catalog: string;
   creator: string;
   createdAt: string;
-  /** 正式执行时间；未执行则为空 */
+  /** 正式运行时间；未运行则为空 */
   executedAt?: string;
+  /** 运行结束时间；首页趋势图按「开始~结束」的覆盖日期计入面积图 */
+  endAt?: string;
   periodic: boolean;
   mine: boolean;
   approver: string;
@@ -1014,6 +2268,8 @@ type ActivityRow = {
   canDelete: boolean;
   pinned: boolean;
   centers: string[];
+  /** 运行结果指标口径；不填按 generic 处理，避免影响历史活动 */
+  reportProfile?: ReportProfile;
   /** 创建时写入的画布；有则详情优先返回，避免新建后画布空白 */
   nodes?: DesignNode[];
   edges?: DesignEdge[];
@@ -1034,7 +2290,7 @@ function isFestivalCare4(item?: { id?: string; name?: string; activityId?: strin
   );
 }
 
-/** 沉默大会员唤醒（ACT202607）：开始 → 选人 → 发短信 → 发优惠券 → 结束 */
+/** 沉默大会员唤醒（ACT202607）：开始 → 选人 → 发短信 → 小程序发券 → 结束 */
 function isSilentWake8(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
   if (!item) return false;
   const id = item.id || item.activityId || '';
@@ -1048,6 +2304,49 @@ function isBirthdayBlessing(item?: { id?: string; name?: string; activityId?: st
   const id = item.id || item.activityId || '';
   const name = item.name || item.activityName || '';
   return id === 'ACT202620' || name === '生日祝福';
+}
+
+/** 多人群去重短信触达（ACT202630）：开始 → 5 选人 → 去重(5 路) → 各发短信 → 结束 */
+function isMultiPickDedupeSms(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
+  if (!item) return false;
+  const id = item.id || item.activityId || '';
+  const name = item.name || item.activityName || '';
+  return id === 'ACT202630' || name === '多人群去重短信触达';
+}
+
+/** 优惠券到期提醒短信（ACT202631 草稿副本 / ACT202632 进行中）：周期扫描即将到期券 → 发短信（月≤3 / 7天≤1） */
+function isCouponExpirySms(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
+  if (!item) return false;
+  const id = item.id || item.activityId || '';
+  const name = item.name || item.activityName || '';
+  return (
+    id === 'ACT202631' ||
+    id === 'ACT202632' ||
+    name === '优惠券到期提醒短信' ||
+    name === '优惠券到期提醒短信-1'
+  );
+}
+
+/** 全触达方式演示活动（ACT_REPORT_ALL_REACH）：选人后并行 5 种触达，用于对照各触达方式的运行结果口径 */
+const ALL_REACH_DEMO_ID = 'ACT_REPORT_ALL_REACH';
+const ALL_REACH_DEMO_NAME = '全触达方式综合营销';
+
+function isAllReachDemo(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
+  if (!item) return false;
+  const id = item.id || item.activityId || '';
+  const name = item.name || item.activityName || '';
+  return id === ALL_REACH_DEMO_ID || name === ALL_REACH_DEMO_NAME;
+}
+
+/** 七触达演示活动（ACT_REPORT_MULTI7）：覆盖带链接 / 无链接的短信与订阅消息，以及发券、积分、充值 */
+const MULTI7_DEMO_ID = 'ACT_REPORT_MULTI7';
+const MULTI7_DEMO_NAME = '初冬会员权益焕新';
+
+function isMulti7Demo(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
+  if (!item) return false;
+  const id = item.id || item.activityId || '';
+  const name = item.name || item.activityName || '';
+  return id === MULTI7_DEMO_ID || name === MULTI7_DEMO_NAME;
 }
 
 const FESTIVAL_SMS_A =
@@ -1074,7 +2373,7 @@ function festivalCare4DesignNodes() {
   const reachCouponA = buildReachId(aid, 'n7a');
   const reachCouponB = buildReachId(aid, 'n7b');
   return [
-    { id: 'n1', name: '开始', type: '开始', config: '即时执行', x: 80, y: startY },
+    { id: 'n1', name: '开始', type: '开始', config: '即时运行', x: 80, y: startY },
     {
       id: 'n2',
       name: '选人',
@@ -1277,7 +2576,7 @@ function silentWake8DesignNodes() {
     },
     {
       id: 'n4',
-      name: '发优惠券',
+      name: '小程序发券',
       type: '触达',
       config: '唤醒满减券',
       meta: {
@@ -1360,16 +2659,290 @@ function birthdayBlessingDesignEdges() {
   ];
 }
 
+/** 五路选人标签组合（现有人群标签库）+ 去重输出名 */
+const MULTI_PICK_DEDUPE_BRANCHES = [
+  {
+    pickId: 'p1',
+    audienceNodeName: '高活复购客群',
+    tagKeys: '行为类::近7天登录次数大于3次,消费类::近30天下单次数大于等于2',
+    tagLogic: 'and',
+    outputName: '高价值优先通路',
+    smsKey: 'A',
+    reachName: '高价值唤醒短信',
+  },
+  {
+    pickId: 'p2',
+    audienceNodeName: '召回待核销客群',
+    tagKeys: '消费类::领取过召回券未核销,行为类::近7天有登录',
+    tagLogic: 'and',
+    outputName: '召回优先通路',
+    smsKey: 'B',
+    reachName: '召回催核销短信',
+  },
+  {
+    pickId: 'p3',
+    audienceNodeName: '暑期亲子意向',
+    tagKeys: '活动类::参与过金刀峡暑期专题,行为类::加购过乐园年卡',
+    tagLogic: 'or',
+    outputName: '亲子优先通路',
+    smsKey: 'A',
+    reachName: '亲子乐园短信',
+  },
+  {
+    pickId: 'p4',
+    audienceNodeName: '节假日出游意向',
+    tagKeys: '节日::春节出游意向,节日::五一活动分享未下单',
+    tagLogic: 'or',
+    outputName: '节日优先通路',
+    smsKey: 'B',
+    reachName: '节日出游短信',
+  },
+  {
+    pickId: 'p5',
+    audienceNodeName: '重庆银卡女会员',
+    tagKeys: '基础属性::VIP002会员,基础属性::性别为女,基础属性::注册地区为重庆',
+    tagLogic: 'and',
+    outputName: '银卡女会员通路',
+    smsKey: 'C',
+    reachName: '银卡女会员短信',
+  },
+] as const;
+
+function multiPickDedupeSmsDesignNodes(): DesignNode[] {
+  const aid = 'ACT202630';
+  const rowGap = 120;
+  const pickY0 = 40;
+  const midY = pickY0 + ((MULTI_PICK_DEDUPE_BRANCHES.length - 1) * rowGap) / 2;
+  const xStart = 60;
+  const xPick = 260;
+  const xDedupe = 520;
+  const xStub = 740;
+  const xSms = 980;
+  const xEnd = 1220;
+
+  const start: DesignNode = {
+    id: 'n1',
+    name: '开始',
+    type: '开始',
+    config: '即时运行',
+    meta: { execMode: 'immediate' },
+    x: xStart,
+    y: midY,
+  };
+
+  const picks: DesignNode[] = MULTI_PICK_DEDUPE_BRANCHES.map((b, i) => {
+    const first = b.tagKeys.split(',')[0] || '';
+    const tagGroup = first.split('::')[0] || '';
+    return {
+      id: b.pickId,
+      name: '选人',
+      type: '人群',
+      config: b.audienceNodeName,
+      meta: {
+        audienceSource: 'tag',
+        audienceNodeName: b.audienceNodeName,
+        tagKeys: b.tagKeys,
+        tagKey: first,
+        tagGroup,
+        tagName: b.audienceNodeName,
+        tagLogic: b.tagLogic,
+        audienceCenters: '长寿工惠,山城工惠',
+      },
+      x: xPick,
+      y: pickY0 + i * rowGap,
+    };
+  });
+
+  const dedupePriorityJson = JSON.stringify(
+    MULTI_PICK_DEDUPE_BRANCHES.map((b) => ({
+      sourceId: b.pickId,
+      sourceType: '人群',
+      sourceName: b.audienceNodeName,
+      outputName: b.outputName,
+    })),
+  );
+
+  const dedupe: DesignNode = {
+    id: 'dedupe1',
+    name: '去重',
+    type: '处理',
+    config: `优先级去重（手机号/OneID）· ${MULTI_PICK_DEDUPE_BRANCHES.length} 路`,
+    meta: { dedupePriorityJson },
+    x: xDedupe,
+    y: midY,
+  };
+
+  const stubs: DesignNode[] = MULTI_PICK_DEDUPE_BRANCHES.map((b, i) => ({
+    id: `n_br_dedupe1_${i}`,
+    name: b.outputName,
+    type: '处理',
+    config: '',
+    meta: { branchOf: 'dedupe1', branchStub: '1' },
+    x: xStub,
+    y: pickY0 + i * rowGap,
+  }));
+
+  const smsNodes: DesignNode[] = MULTI_PICK_DEDUPE_BRANCHES.map((b, i) => {
+    const sms = resolveSmsLibraryEntry(b.smsKey);
+    const smsContent =
+      sms?.content ||
+      '【重庆旅游云】专属优惠已到账，打开小程序查看详情。拒收请回复 R';
+    const nodeId = `sms${i + 1}`;
+    const reachId = buildReachId(aid, nodeId);
+    return {
+      id: nodeId,
+      name: '发短信',
+      type: '触达',
+      config: smsContent,
+      meta: {
+        reachName: b.reachName,
+        reachId,
+        baseBatchKey: reachId,
+        smsChannel: 'normal',
+        smsTemplateKey: b.smsKey,
+        smsContent,
+        smsMaxSend: '2',
+      },
+      x: xSms,
+      y: pickY0 + i * rowGap,
+    };
+  });
+
+  const end: DesignNode = {
+    id: 'end1',
+    name: '结束',
+    type: '结束',
+    config: '完成',
+    x: xEnd,
+    y: midY,
+  };
+
+  return [start, ...picks, dedupe, ...stubs, ...smsNodes, end];
+}
+
+function multiPickDedupeSmsDesignEdges(): DesignEdge[] {
+  const link = (from: string, to: string) => ({
+    id: `e_${from}_${to}`,
+    source: from,
+    target: to,
+    sourceSide: 'right',
+    targetSide: 'left',
+  });
+  const edges: DesignEdge[] = [];
+  MULTI_PICK_DEDUPE_BRANCHES.forEach((b, i) => {
+    edges.push(link('n1', b.pickId));
+    edges.push(link(b.pickId, 'dedupe1'));
+    const stubId = `n_br_dedupe1_${i}`;
+    const smsId = `sms${i + 1}`;
+    edges.push(link('dedupe1', stubId));
+    edges.push(link(stubId, smsId));
+    edges.push(link(smsId, 'end1'));
+  });
+  return edges;
+}
+
+function couponExpirySmsDesignNodes(activityId?: string): DesignNode[] {
+  const aid = String(activityId || 'ACT202632').trim() || 'ACT202632';
+  const sms = resolveSmsLibraryEntry('B');
+  const smsContent =
+    sms?.content ||
+    '【重庆旅游云】您的优惠券即将到期，打开小程序「我的卡券」尽快使用。拒收请回复 R';
+  const reachId = buildReachId(aid, 'n3');
+  return [
+    {
+      id: 'n1',
+      name: '开始',
+      type: '开始',
+      config: '周期性 · 每1天 · 10:00',
+      meta: {
+        execMode: 'periodic',
+        periodType: 'day',
+        dayEvery: '1',
+        periodExecAt: '10:00',
+        rangeStart: '2026-10-01 00:00:00',
+        rangeEnd: '2026-12-31 23:59:59',
+      },
+      x: 80,
+      y: 160,
+    },
+    {
+      id: 'n2',
+      name: '选人',
+      type: '人群',
+      config: '优惠券即将到期',
+      meta: {
+        audienceSource: 'tag',
+        audienceNodeName: '优惠券即将到期',
+        tagKeys: '活动类::优惠券即将到期',
+        tagKey: '活动类::优惠券即将到期',
+        tagGroup: '活动类',
+        tagName: '优惠券即将到期',
+        tagLogic: 'or',
+        audienceCenters: '长寿工惠,山城工惠',
+      },
+      x: 300,
+      y: 150,
+    },
+    {
+      id: 'n3',
+      name: '发短信',
+      type: '触达',
+      config: smsContent,
+      meta: {
+        reachName: '券到期提醒',
+        reachId,
+        baseBatchKey: reachId,
+        smsChannel: 'normal',
+        smsTemplateKey: 'B',
+        smsContent,
+        smsMaxSend: '3',
+        /** Demo：频控口径写在 meta，正式由触达引擎运行 */
+        smsMonthMax: '3',
+        smsCooldownDays: '7',
+        smsFreqNote: '自然月同一用户最多发3次；7天内同一用户只发1次',
+      },
+      x: 540,
+      y: 150,
+    },
+    {
+      id: 'n4',
+      name: '结束',
+      type: '结束',
+      config: '完成',
+      x: 780,
+      y: 160,
+    },
+  ];
+}
+
+function couponExpirySmsDesignEdges(): DesignEdge[] {
+  return [
+    { id: 'e-ce-1', source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+    { id: 'e-ce-2', source: 'n2', target: 'n3', sourceSide: 'right', targetSide: 'left' },
+    { id: 'e-ce-3', source: 'n3', target: 'n4', sourceSide: 'right', targetSide: 'left' },
+  ];
+}
+
 function resolveDesignNodes(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
   if (isFestivalCare4(item)) return festivalCare4DesignNodes();
+  if (isAllReachDemo(item)) return allReachDemoDesignNodes();
+  if (isMulti7Demo(item)) return multi7DemoDesignNodes();
   if (isSilentWake8(item)) return silentWake8DesignNodes();
   if (isBirthdayBlessing(item)) return birthdayBlessingDesignNodes();
+  if (isMultiPickDedupeSms(item)) return multiPickDedupeSmsDesignNodes();
+  if (isCouponExpirySms(item)) {
+    return couponExpirySmsDesignNodes(item?.id || item?.activityId);
+  }
   return defaultDesignNodes();
 }
 
 function resolveDesignEdges(item?: { id?: string; name?: string; activityId?: string; activityName?: string } | null) {
   if (isFestivalCare4(item)) return festivalCare4DesignEdges();
+  if (isAllReachDemo(item)) return allReachDemoDesignEdges();
+  if (isMulti7Demo(item)) return multi7DemoDesignEdges();
   if (isBirthdayBlessing(item)) return birthdayBlessingDesignEdges();
+  if (isMultiPickDedupeSms(item)) return multiPickDedupeSmsDesignEdges();
+  if (isCouponExpirySms(item)) return couponExpirySmsDesignEdges();
   return null;
 }
 
@@ -1455,80 +3028,42 @@ function festivalCare4ReportNodes(input?: {
   ];
 }
 
-function festivalCare4ReachBucketNodes(
-  reachId: string,
-  reachName: string,
-  m: ReturnType<typeof festivalCare4BranchMetrics>,
-) {
-  return [
-    {
-      id: `${reachId}_sample`,
-      nodeName: '随机抽取',
-      nodeType: '处理',
-      entered: m.entered,
-      success: m.entered,
-      failed: 0,
-      duration: '20s',
-    },
-    {
-      id: `${reachId}_sms`,
-      nodeName: '发短信',
-      nodeType: '触达',
-      entered: m.entered,
-      success: m.smsOk,
-      failed: m.smsFail,
-      duration: '2m',
-    },
-    {
-      id: `${reachId}_buy`,
-      nodeName: '是否购买',
-      nodeType: '判断',
-      entered: m.smsOk,
-      success: m.convertSuccess,
-      failed: m.convertFail,
-      duration: '3d',
-    },
-    {
-      id: `${reachId}_coupon`,
-      nodeName: '小程序发券',
-      nodeType: '触达',
-      entered: m.convertFail,
-      success: m.couponOk,
-      failed: m.couponFail,
-      duration: '1m',
-    },
-    {
-      id: `${reachId}_end`,
-      nodeName: '结束',
-      nodeType: '结束',
-      entered: m.convertSuccess + m.couponOk,
-      success: m.convertSuccess + m.couponOk,
-      failed: 0,
-      duration: '1s',
-    },
-  ];
+/**
+ * 按活动标识稳定浮动转化率：同一活动每次读取结果一致，不同活动之间存在差异。
+ * 浮动幅度为基准值的 ±20%，避免出现过高或过低的失真比例。
+ */
+function rateWithJitter(base: number, key: string): number {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  const ratio = (hash % 1000) / 1000;
+  return base * (1 + (ratio - 0.5) * 0.4);
 }
 
 /**
- * 执行结果固定监测（与画布节点解耦，口径对齐打标规则）：
- * - 触发成功/失败：触达方式是否发送成功（短信 / 小程序发券 / 加积分）
+ * 运行结果固定监测（与画布节点解耦，口径对齐打标规则）：
+ * - 触达成功/失败：触达方式是否发送成功（短信 / 小程序发券 / 加积分）
  * - 访问：短信链接是否点击（对齐专题「访问」）
  * - 参与：点击后页面有交互（对齐专题「是否参与」）
- * - 下单：活动时段内是否有订单（对齐订单维）
+ * - 转化：点击链接并完成支付的人数（不含取消订单 / 未支付，退款计入）
  */
 function fixedMonitorSummary(input: {
   entered: number;
   triggerSuccess: number;
   triggerFail: number;
   benefitIssued?: number;
+  /** 活动标识：用于按活动稳定浮动各层转化率 */
+  seed?: string;
 }) {
-  const { entered, triggerSuccess, triggerFail, benefitIssued = 0 } = input;
-  const visitUsers = Math.floor(triggerSuccess * 0.42);
-  const participateUsers = Math.floor(visitUsers * 0.55);
-  const orderUsers = Math.floor(triggerSuccess * 0.18);
+  const { entered, triggerSuccess, triggerFail, benefitIssued = 0, seed = '' } = input;
+  const visitUsers = Math.floor(triggerSuccess * rateWithJitter(0.42, `${seed}:visit`));
+  const participateUsers = Math.floor(visitUsers * rateWithJitter(0.55, `${seed}:participate`));
+  // 转化 = 点链接并完成支付，与参与并列：直接按访问人数取比率，不要求先参与。
+  const orderUsers = Math.floor(visitUsers * rateWithJitter(0.18, `${seed}:order`));
   return {
     entered,
-    /** 触发成功（渠道发送成功） */
+    /** 触达成功（渠道发送成功） */
     reachSuccess: triggerSuccess,
     reachFail: triggerFail,
     visitUsers,
@@ -1539,46 +3074,533 @@ function fixedMonitorSummary(input: {
   };
 }
 
-/** 节日关怀：按触达名称/触达 ID 分桶的执行结果（无多触达则报告可不返回） */
+/**
+ * 运行结果统计窗口：所有触达方式统一为活动开始后 30 天，均从活动开始时间（executedAt）起算。
+ */
+const REPORT_WINDOW_DAYS: Record<string, number> = {
+  'sms-no-link': 30,
+  'sms-link': 30,
+  coupon: 30,
+  points: 30,
+  recharge: 30,
+  generic: 30,
+  'multi-reach': 30,
+};
+
+function shiftDate(date: string, days: number) {
+  const d = new Date(`${String(date).slice(0, 10)}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  const pad = (v: number) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 时间戳加减分钟，格式保持 YYYY-MM-DD HH:mm:ss */
+function shiftDateTime(ts: string, minutes: number) {
+  const d = new Date(String(ts).replace(' ', 'T'));
+  d.setMinutes(d.getMinutes() + minutes);
+  const pad = (v: number) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+type ReportWindow = {
+  days: number;
+  start: string;
+  end: string;
+  /** 例：活动开始后 30 天内（2026-09-15 ~ 2026-10-15） */
+  label: string;
+  /** 窗口是否已结束 */
+  closed: boolean;
+};
+
+function buildReportWindow(profile: string, startedAt?: string): ReportWindow {
+  const start = String(startedAt || '').slice(0, 10) || '2026-07-20';
+  const days = REPORT_WINDOW_DAYS[profile] ?? 30;
+  const end = shiftDate(start, days);
+  const today = localDate();
+  return {
+    days,
+    start,
+    end,
+    label: `活动开始后 ${days} 天内（${start} ~ ${end}）`,
+    closed: end < today,
+  };
+}
+
+/**
+ * 按触达类型构造运行结果汇总。
+ * 金额口径：订单人数 × 人均单数 × 客单价，保证「金额 ÷ 单数 = 客单价」自洽。
+ */
+function profileReportSummary(
+  profile: ReportProfile,
+  entered: number,
+  reachSuccess: number,
+  reachFail: number,
+  seed = '',
+) {
+  const base = {
+    entered,
+    reachSuccess,
+    reachFail,
+    visitUsers: null as number | null,
+    participateUsers: null as number | null,
+    writeOffUsers: null as number | null,
+    orderUsers: null as number | null,
+    orderCount: null as number | null,
+    orderAmount: null as number | null,
+  };
+  if (profile === 'sms-no-link') {
+    /** 无短链：访问 / 参与 / 转化均无法归因，页面显示 -- */
+    return base;
+  }
+  if (profile === 'coupon' || profile === 'points' || profile === 'recharge') {
+    /** 小程序内触达（发券 / 加积分 / 充值）：没有链接可归因，只统计触达成功与失败 */
+    return base;
+  }
+  if (profile === 'sms-link') {
+    const visitUsers = Math.floor(reachSuccess * rateWithJitter(0.42, `${seed}:visit`));
+    const participateUsers = Math.floor(
+      visitUsers * rateWithJitter(0.55, `${seed}:participate`),
+    );
+    /** 转化 = 点链接并完成支付，与参与并列，互不包含 */
+    const orderUsers = Math.floor(visitUsers * rateWithJitter(0.18, `${seed}:order`));
+    return { ...base, visitUsers, participateUsers, orderUsers };
+  }
+  return null;
+}
+
+/** 单触达活动的运行节点明细（开始 → 选人 → 触达 → 结束） */
+function singleReachReportNodes(
+  profile: ReportProfile,
+  entered: number,
+  reachSuccess: number,
+  reachFail: number,
+  reachNameOverride?: string,
+) {
+  const reachName =
+    reachNameOverride ||
+    (profile === 'coupon'
+      ? '小程序发券'
+      : profile === 'points'
+        ? '加积分'
+        : profile === 'recharge'
+          ? '充值'
+          : '发短信');
+  return [
+    { id: '1', nodeName: '开始', nodeType: '开始', entered: 0, success: 0, failed: 0, duration: '-' },
+    { id: '2', nodeName: '选人', nodeType: '人群', entered, success: entered, failed: 0, duration: '28s' },
+    {
+      id: '3',
+      nodeName: reachName,
+      nodeType: '触达',
+      entered,
+      success: reachSuccess,
+      failed: reachFail,
+      duration: '3m',
+    },
+    {
+      id: '4',
+      nodeName: '结束',
+      nodeType: '结束',
+      entered: reachSuccess,
+      success: reachSuccess,
+      failed: 0,
+      duration: '1s',
+    },
+  ];
+}
+
+/** 全触达演示活动的 5 条触达分支：人数比例合计 1，成功率按触达方式区分 */
+const ALL_REACH_DEMO_BRANCHES: Array<{
+  key: string;
+  name: string;
+  profile: ReportProfile;
+  ratio: number;
+  okRate: number;
+}> = [
+  { key: 'n3a', name: '礼遇短信（含短链）', profile: 'sms-link', ratio: 0.35, okRate: 0.93 },
+  { key: 'n3b', name: '关怀短信（无短链）', profile: 'sms-no-link', ratio: 0.2, okRate: 0.96 },
+  { key: 'n3c', name: '文旅荟满减券', profile: 'coupon', ratio: 0.18, okRate: 0.95 },
+  { key: 'n3d', name: '积分回馈', profile: 'points', ratio: 0.16, okRate: 0.98 },
+  { key: 'n3e', name: '充值权益', profile: 'recharge', ratio: 0.11, okRate: 0.97 },
+];
+
+/** 各分支的人数与触达结果，桶、节点、汇总三处共用同一份数字 */
+function allReachDemoBranchRows(entered = 16000) {
+  return ALL_REACH_DEMO_BRANCHES.map((branch) => {
+    const reachId = buildReachId(ALL_REACH_DEMO_ID, branch.key);
+    const branchEntered = Math.floor(entered * branch.ratio);
+    const reachSuccess = Math.floor(branchEntered * branch.okRate);
+    return {
+      ...branch,
+      reachId,
+      branchEntered,
+      reachSuccess,
+      reachFail: branchEntered - reachSuccess,
+    };
+  });
+}
+
+/** 全部触达：各分支成功合计按人去重（同一人可能被多个触达命中），略低于分支之和 */
+function allReachDemoSummary(entered = 16000) {
+  const rows = allReachDemoBranchRows(entered);
+  const okSum = rows.reduce((sum, row) => sum + row.reachSuccess, 0);
+  const reachSuccess = Math.floor(okSum * 0.97);
+  return fixedMonitorSummary({
+    entered,
+    triggerSuccess: reachSuccess,
+    triggerFail: entered - reachSuccess,
+    seed: ALL_REACH_DEMO_ID,
+  });
+}
+
+/** 5 种触达各自成桶：每种方式用自己的口径算访问 / 参与 / 核销 / 下单 */
+function allReachDemoBuckets(entered = 16000) {
+  return allReachDemoBranchRows(entered).map((row) => ({
+    id: row.reachId,
+    name: row.name,
+    channel:
+      row.profile === 'coupon'
+        ? '小程序发券'
+        : row.profile === 'points'
+          ? '加积分'
+          : row.profile === 'recharge'
+            ? '充值'
+            : '发短信',
+    profile: row.profile,
+    summary:
+      profileReportSummary(
+        row.profile,
+        row.branchEntered,
+        row.reachSuccess,
+        row.reachFail,
+        row.reachId,
+      ) ||
+      fixedMonitorSummary({
+        entered: row.branchEntered,
+        triggerSuccess: row.reachSuccess,
+        triggerFail: row.reachFail,
+        seed: row.reachId,
+      }),
+    nodes: singleReachReportNodes(
+      row.profile,
+      row.branchEntered,
+      row.reachSuccess,
+      row.reachFail,
+    ),
+  }));
+}
+
+/** 运行节点明细：开始 → 选人 → 5 个并行触达 → 结束 */
+function allReachDemoReportNodes(entered = 16000) {
+  const rows = allReachDemoBranchRows(entered);
+  const summary = allReachDemoSummary(entered);
+  return [
+    { id: '1', nodeName: '开始', nodeType: '开始', entered: 0, success: 0, failed: 0, duration: '-' },
+    { id: '2', nodeName: '选人', nodeType: '人群', entered, success: entered, failed: 0, duration: '36s' },
+    ...rows.map((row) => ({
+      id: row.key,
+      nodeName: row.name,
+      nodeType: '触达',
+      entered: row.branchEntered,
+      success: row.reachSuccess,
+      failed: row.reachFail,
+      duration: row.profile === 'coupon' ? '4m' : '2m',
+    })),
+    {
+      id: '4',
+      nodeName: '结束',
+      nodeType: '结束',
+      entered: summary.reachSuccess,
+      success: summary.reachSuccess,
+      failed: 0,
+      duration: '1s',
+    },
+  ];
+}
+
+/**
+ * 七触达演示活动的抽样分桶：同一母池按比例切成 7 份，各走一种触达，
+ * 避免同一人被多条链路重复触达。ratio 合计为 1。
+ */
+const MULTI7_DEMO_ENTERED = 12000;
+const MULTI7_DEMO_BRANCHES: Array<{
+  key: string;
+  sampleKey: string;
+  /** 画布节点名（触达方式） */
+  channel: string;
+  /** 触达名称 */
+  name: string;
+  profile: ReportProfile;
+  ratio: number;
+  okRate: number;
+}> = [
+  { key: 'n4a', sampleKey: 'n3a', channel: '发短信', name: '初冬礼遇短信（含短链）', profile: 'sms-link', ratio: 0.3, okRate: 0.93 },
+  { key: 'n4b', sampleKey: 'n3b', channel: '发短信', name: '会员提醒短信（无短链）', profile: 'sms-no-link', ratio: 0.15, okRate: 0.96 },
+  { key: 'n4c', sampleKey: 'n3c', channel: '订阅消息推送', name: '行程提醒订阅（含链接）', profile: 'sms-link', ratio: 0.18, okRate: 0.94 },
+  { key: 'n4d', sampleKey: 'n3d', channel: '订阅消息推送', name: '权益到账订阅（无链接）', profile: 'sms-no-link', ratio: 0.12, okRate: 0.97 },
+  { key: 'n4e', sampleKey: 'n3e', channel: '小程序发券', name: '初冬满减券', profile: 'coupon', ratio: 0.12, okRate: 0.95 },
+  { key: 'n4f', sampleKey: 'n3f', channel: '加积分', name: '积分回馈', profile: 'points', ratio: 0.08, okRate: 0.98 },
+  { key: 'n4g', sampleKey: 'n3g', channel: '充值', name: '充值加赠', profile: 'recharge', ratio: 0.05, okRate: 0.97 },
+];
+
+function multi7DemoBranchRows(entered = MULTI7_DEMO_ENTERED) {
+  return MULTI7_DEMO_BRANCHES.map((branch) => {
+    const reachId = buildReachId(MULTI7_DEMO_ID, branch.key);
+    const branchEntered = Math.floor(entered * branch.ratio);
+    const reachSuccess = Math.floor(branchEntered * branch.okRate);
+    return {
+      ...branch,
+      reachId,
+      branchEntered,
+      reachSuccess,
+      reachFail: branchEntered - reachSuccess,
+    };
+  });
+}
+
+/** 全部触达：各分支成功按人去重（同一人可能同时被短信与订阅消息命中），略低于分支之和 */
+function multi7DemoSummary(entered = MULTI7_DEMO_ENTERED) {
+  const rows = multi7DemoBranchRows(entered);
+  const okSum = rows.reduce((sum, row) => sum + row.reachSuccess, 0);
+  const reachSuccess = Math.floor(okSum * 0.97);
+  return fixedMonitorSummary({
+    entered,
+    triggerSuccess: reachSuccess,
+    triggerFail: entered - reachSuccess,
+    seed: MULTI7_DEMO_ID,
+  });
+}
+
+/** 7 个触达各自成桶：带链接看访问 / 参与 / 转化，其余只看触达成功与失败 */
+function multi7DemoBuckets(entered = MULTI7_DEMO_ENTERED) {
+  return multi7DemoBranchRows(entered).map((row) => ({
+    id: row.reachId,
+    name: row.name,
+    channel: row.channel,
+    profile: row.profile,
+    summary:
+      profileReportSummary(
+        row.profile,
+        row.branchEntered,
+        row.reachSuccess,
+        row.reachFail,
+        row.reachId,
+      ) ||
+      fixedMonitorSummary({
+        entered: row.branchEntered,
+        triggerSuccess: row.reachSuccess,
+        triggerFail: row.reachFail,
+        seed: row.reachId,
+      }),
+    nodes: singleReachReportNodes(
+      row.profile,
+      row.branchEntered,
+      row.reachSuccess,
+      row.reachFail,
+      row.channel,
+    ),
+  }));
+}
+
+/** 运行节点明细：开始 → 选人 → 7 个抽样 → 7 个触达 → 结束 */
+function multi7DemoReportNodes(entered = MULTI7_DEMO_ENTERED) {
+  const rows = multi7DemoBranchRows(entered);
+  const summary = multi7DemoSummary(entered);
+  return [
+    { id: '1', nodeName: '开始', nodeType: '开始', entered: 0, success: 0, failed: 0, duration: '-' },
+    { id: '2', nodeName: '选人', nodeType: '人群', entered, success: entered, failed: 0, duration: '42s' },
+    ...rows.map((row) => ({
+      id: row.sampleKey,
+      nodeName: '随机抽取',
+      nodeType: '处理',
+      entered: row.branchEntered,
+      success: row.branchEntered,
+      failed: 0,
+      duration: '1s',
+    })),
+    ...rows.map((row) => ({
+      id: row.key,
+      nodeName: row.name,
+      nodeType: '触达',
+      entered: row.branchEntered,
+      success: row.reachSuccess,
+      failed: row.reachFail,
+      duration:
+        row.profile === 'coupon' ? '4m' : row.profile === 'points' || row.profile === 'recharge' ? '3m' : '2m',
+    })),
+    {
+      id: '5',
+      nodeName: '结束',
+      nodeType: '结束',
+      entered: summary.reachSuccess,
+      success: summary.reachSuccess,
+      failed: 0,
+      duration: '1s',
+    },
+  ];
+}
+
+/** 节日关怀：按触达名称/触达 ID 分桶的运行结果（无多触达则报告可不返回） */
 function festivalCare4ReachBuckets(entered = 12840) {
   const a = festivalCare4BranchMetrics(entered, 0.6, 0.94, 0.28);
   const b = festivalCare4BranchMetrics(entered, 0.4, 0.93, 0.26);
-  const pathSummary = (m: ReturnType<typeof festivalCare4BranchMetrics>) =>
-    fixedMonitorSummary({
+  const aid = 'ACT202603';
+  /** 短信触达节点：短信口径（访问链接 / 参与 / 下单） */
+  const smsBucket = (
+    reachId: string,
+    name: string,
+    m: ReturnType<typeof festivalCare4BranchMetrics>,
+  ) => ({
+    id: reachId,
+    name,
+    channel: '发短信',
+    profile: 'sms-link' as const,
+    summary: fixedMonitorSummary({
       entered: m.entered,
       triggerSuccess: m.smsOk,
       triggerFail: m.smsFail,
       benefitIssued: m.couponOk,
-    });
-  const aid = 'ACT202603';
-  const idA = buildReachId(aid, 'n4a');
-  const idB = buildReachId(aid, 'n4b');
+      seed: `${aid}:${reachId}`,
+    }),
+    nodes: [
+      {
+        id: `${reachId}_sample`,
+        nodeName: '随机抽取',
+        nodeType: '处理',
+        entered: m.entered,
+        success: m.entered,
+        failed: 0,
+        duration: '20s',
+      },
+      {
+        id: `${reachId}_sms`,
+        nodeName: '发短信',
+        nodeType: '触达',
+        entered: m.entered,
+        success: m.smsOk,
+        failed: m.smsFail,
+        duration: '2m',
+      },
+      {
+        id: `${reachId}_end`,
+        nodeName: '结束',
+        nodeType: '结束',
+        entered: m.smsOk,
+        success: m.smsOk,
+        failed: 0,
+        duration: '1s',
+      },
+    ],
+  });
+  /** 发券触达节点：优惠券口径（访问小程序 / 核销 / 订单人数 / 订单金额） */
+  const couponBucket = (
+    reachId: string,
+    name: string,
+    m: ReturnType<typeof festivalCare4BranchMetrics>,
+  ) => {
+    const metrics = festivalCare4CouponMetrics(m);
+    return {
+      id: reachId,
+      name,
+      profile: 'coupon' as const,
+      summary: {
+        entered: m.convertFail,
+        reachSuccess: m.couponOk,
+        reachFail: m.couponFail,
+        visitUsers: metrics.visitUsers,
+        participateUsers: null,
+        writeOffUsers: metrics.writeOffUsers,
+        orderUsers: metrics.orderUsers,
+        orderCount: metrics.orderCount,
+        orderAmount: metrics.orderAmount,
+        benefitIssued: m.couponOk,
+      },
+      nodes: [
+        {
+          id: `${reachId}_coupon`,
+          nodeName: '小程序发券',
+          nodeType: '触达',
+          entered: m.convertFail,
+          success: m.couponOk,
+          failed: m.couponFail,
+          duration: '1m',
+        },
+        {
+          id: `${reachId}_end`,
+          nodeName: '结束',
+          nodeType: '结束',
+          entered: m.couponOk,
+          success: m.couponOk,
+          failed: 0,
+          duration: '1s',
+        },
+      ],
+    };
+  };
   return [
-    {
-      id: idA,
-      name: '礼遇长短信',
-      summary: pathSummary(a),
-      nodes: festivalCare4ReachBucketNodes(idA, '礼遇长短信', a),
-    },
-    {
-      id: idB,
-      name: '简讯短短信',
-      summary: pathSummary(b),
-      nodes: festivalCare4ReachBucketNodes(idB, '简讯短短信', b),
-    },
+    smsBucket(buildReachId(aid, 'n4a'), '礼遇长短信', a),
+    couponBucket(buildReachId(aid, 'n7a'), '礼遇发券', a),
+    smsBucket(buildReachId(aid, 'n4b'), '简讯短短信', b),
+    couponBucket(buildReachId(aid, 'n7b'), '简讯发券', b),
   ];
+}
+
+/** 节日关怀：发券节点（优惠券口径）演示指标，订单金额 = 订单数 × 客单价 128 */
+function festivalCare4CouponMetrics(m: ReturnType<typeof festivalCare4BranchMetrics>) {
+  const visitUsers = Math.floor(m.couponOk * 0.34);
+  const writeOffUsers = Math.floor(visitUsers * 0.45);
+  const orderUsers = Math.floor(visitUsers * 0.28);
+  const orderCount = Math.floor(orderUsers * 1.25);
+  return { visitUsers, writeOffUsers, orderUsers, orderCount, orderAmount: orderCount * 128 };
 }
 
 /** 节日关怀：固定监测汇总（不与「是否购买」等节点挂钩） */
 function festivalCare4ReportSummary(entered = 12840) {
   const a = festivalCare4BranchMetrics(entered, 0.6, 0.94, 0.28);
   const b = festivalCare4BranchMetrics(entered, 0.4, 0.93, 0.26);
-  return fixedMonitorSummary({
-    entered,
-    triggerSuccess: a.smsOk + b.smsOk,
-    triggerFail: a.smsFail + b.smsFail,
-    benefitIssued: a.couponOk + b.couponOk,
+  const ca = festivalCare4CouponMetrics(a);
+  const cb = festivalCare4CouponMetrics(b);
+  /** 各短信节点先各自取整再求和，避免「全部触达」比两个 Tab 相加多/少 1 人 */
+  const sa = fixedMonitorSummary({
+    entered: a.entered,
+    triggerSuccess: a.smsOk,
+    triggerFail: a.smsFail,
+    benefitIssued: a.couponOk,
+    seed: 'ACT202603:reachA',
   });
+  const sb = fixedMonitorSummary({
+    entered: b.entered,
+    triggerSuccess: b.smsOk,
+    triggerFail: b.smsFail,
+    benefitIssued: b.couponOk,
+    seed: 'ACT202603:reachB',
+  });
+  const sms = {
+    ...sa,
+    entered,
+    reachSuccess: sa.reachSuccess + sb.reachSuccess,
+    reachFail: sa.reachFail + sb.reachFail,
+    visitUsers: (sa.visitUsers || 0) + (sb.visitUsers || 0),
+    participateUsers: (sa.participateUsers || 0) + (sb.participateUsers || 0),
+    orderUsers: (sa.orderUsers || 0) + (sb.orderUsers || 0),
+    benefitIssued: (sa.benefitIssued || 0) + (sb.benefitIssued || 0),
+  };
+  return {
+    ...sms,
+    /**
+     * 全部触达的「触达成功 / 失败」按人去重，不把各节点相加：
+     * 发券节点的人群是「短信成功但未转化」的子集，同一人被短信 + 发券各命中一次也会被重复计数，
+     * 相加会出现「触达成功 + 失败 > 选人人数」。此处取短信成功率（= 至少一个节点成功的人数）。
+     */
+    reachSuccess: a.smsOk + b.smsOk,
+    reachFail: a.smsFail + b.smsFail,
+    /** 全部触达 tab 第二行：优惠券统计结果（两个发券节点合计） */
+    couponVisitUsers: ca.visitUsers + cb.visitUsers,
+    couponWriteOffUsers: ca.writeOffUsers + cb.writeOffUsers,
+    couponOrderUsers: ca.orderUsers + cb.orderUsers,
+    couponOrderCount: ca.orderCount + cb.orderCount,
+    couponOrderAmount: ca.orderAmount + cb.orderAmount,
+  };
 }
 
 function silentWake8ReportNodes(input?: {
@@ -1624,7 +3646,7 @@ function silentWake8ReportNodes(input?: {
     },
     {
       id: '4',
-      nodeName: '发优惠券',
+      nodeName: '小程序发券',
       nodeType: '触达',
       entered: couponIn,
       success: couponSuccess,
@@ -1646,12 +3668,13 @@ function silentWake8ReportNodes(input?: {
 function silentWake8ReportSummary(entered = 9600) {
   const nodes = silentWake8ReportNodes({ entered });
   const sms = nodes.find((n) => n.nodeName === '发短信');
-  const coupon = nodes.find((n) => n.nodeName === '发优惠券');
+  const coupon = nodes.find((n) => n.nodeName === '小程序发券');
   return fixedMonitorSummary({
     entered,
     triggerSuccess: sms?.success ?? 0,
     triggerFail: sms?.failed ?? 0,
     benefitIssued: coupon?.success ?? 0,
+    seed: 'silent-wake-8',
   });
 }
 
@@ -1690,7 +3713,84 @@ function birthdayBlessingReportSummary(entered = 2800) {
     triggerSuccess: sms?.success ?? 0,
     triggerFail: sms?.failed ?? 0,
     benefitIssued: 0,
+    seed: 'birthday-blessing',
   });
+}
+
+/**
+ * 通用（短信带短链）活动的固定指标：按活动 ID 稳定散列。
+ * 同一活动在首页、运行结果、运行记录三处读到同一组数字，避免「每行都是 10,211」或两页两套数。
+ * 演示区间：选人 4,200 ~ 11,080 人，短信送达率 86% ~ 94%。
+ */
+function genericActivityStats(id: string) {
+  let h = 7;
+  for (let i = 0; i < id.length; i += 1) h = (h * 31 + id.charCodeAt(i)) % 100000;
+  const entered = 4200 + (h % 9) * 860;
+  const okRate = 0.86 + (Math.floor(h / 7) % 9) / 100;
+  const reachSuccess = Math.floor(entered * okRate);
+  return { entered, reachSuccess, reachFail: entered - reachSuccess };
+}
+
+/** 首页活动表与活动运行结果共用同一套报告汇总，保证转化人数 = 下单人数。 */
+function activityReportMetrics(item: {
+  id?: string;
+  name?: string;
+  activityId?: string;
+  activityName?: string;
+  reportProfile?: ReportProfile;
+}) {
+  /** 单触达演示活动：首页与运行结果共用同一份口径，避免两处数字打架 */
+  const profile = item.reportProfile || 'generic';
+  if (isAllReachDemo(item)) {
+    return { summary: allReachDemoSummary(), reachBuckets: allReachDemoBuckets() };
+  }
+  if (isMulti7Demo(item)) {
+    return { summary: multi7DemoSummary(), reachBuckets: multi7DemoBuckets() };
+  }
+  if (profile !== 'generic' && profile !== 'multi-reach') {
+    const stats = REPORT_PROFILE_SEEDS[item.id || ''] || {
+      entered: 12840,
+      reachSuccess: 10211,
+      reachFail: 329,
+    };
+    return {
+      summary:
+        profileReportSummary(
+          profile,
+          stats.entered,
+          stats.reachSuccess,
+          stats.reachFail,
+          item.id || profile,
+        ) ||
+        fixedMonitorSummary({
+          entered: stats.entered,
+          triggerSuccess: stats.reachSuccess,
+          triggerFail: stats.reachFail,
+          seed: item.id || profile,
+        }),
+      reachBuckets: undefined,
+    };
+  }
+  const summary = isSilentWake8(item)
+    ? silentWake8ReportSummary(9600)
+    : isFestivalCare4(item)
+      ? festivalCare4ReportSummary(12840)
+      : isBirthdayBlessing(item)
+        ? birthdayBlessingReportSummary(2800)
+        : (() => {
+            const stats = genericActivityStats(item.id || 'generic');
+            return fixedMonitorSummary({
+              entered: stats.entered,
+              triggerSuccess: stats.reachSuccess,
+              triggerFail: stats.reachFail,
+              benefitIssued: Math.floor(stats.reachSuccess * 0.08),
+              seed: item.id || 'generic',
+            });
+          })();
+  return {
+    summary,
+    reachBuckets: isFestivalCare4(item) ? festivalCare4ReachBuckets(12840) : undefined,
+  };
 }
 
 function resolveReportNodes(
@@ -1703,6 +3803,8 @@ function resolveReportNodes(
   },
 ) {
   if (isFestivalCare4(item)) return festivalCare4ReportNodes(input);
+  if (isAllReachDemo(item)) return allReachDemoReportNodes(input?.entered ?? 16000);
+  if (isMulti7Demo(item)) return multi7DemoReportNodes(input?.entered ?? MULTI7_DEMO_ENTERED);
   if (isSilentWake8(item)) return silentWake8ReportNodes(input);
   if (isBirthdayBlessing(item)) return birthdayBlessingReportNodes(input);
   if (input?.entered != null) {
@@ -1813,13 +3915,381 @@ function defaultReportNodes() {
   ];
 }
 
+function buildApprovalMatrixCanvas(activityId: string): CanvasSnap {
+  const smsContent =
+    resolveSmsLibraryEntry('A')?.content ||
+    '【重庆旅游云】专属优惠已到账，打开小程序查看详情。拒收请回复 R';
+  const smsReachId = buildReachId(activityId, 'n3');
+  const couponReachId = buildReachId(activityId, 'n4');
+  const link = (source: string, target: string): DesignEdge => ({
+    id: `e_${activityId}_${source}_${target}`,
+    source,
+    target,
+    sourceSide: 'right',
+    targetSide: 'left',
+  });
+
+  return {
+    nodes: [
+      {
+        id: 'n1',
+        name: '开始',
+        type: '开始',
+        config: '即时运行',
+        meta: { execMode: 'immediate' },
+        x: 100,
+        y: 160,
+      },
+      {
+        id: 'n2',
+        name: '选人',
+        type: '人群',
+        config: '人群标签：审批矩阵目标人群',
+        meta: {
+          audienceSource: 'tag',
+          tagKey: '行为类::审批矩阵目标人群',
+          tagKeys: '行为类::审批矩阵目标人群',
+          tagGroup: '行为类',
+          tagName: '审批矩阵目标人群',
+          audienceCenters: '长寿工惠,山城工惠',
+        },
+        x: 320,
+        y: 160,
+      },
+      {
+        id: 'n3',
+        name: '发短信',
+        type: '触达',
+        config: smsContent,
+        meta: {
+          reachName: '审批矩阵短信',
+          reachId: smsReachId,
+          baseBatchKey: smsReachId,
+          smsChannel: 'normal',
+          smsTemplateKey: 'A',
+          smsContent,
+          smsMaxSend: '2',
+        },
+        x: 540,
+        y: 160,
+      },
+      {
+        id: 'n4',
+        name: '小程序发券',
+        type: '触达',
+        config: '发券·会员日折扣券 ×1',
+        meta: {
+          reachName: '审批矩阵发券',
+          reachId: couponReachId,
+          baseBatchKey: couponReachId,
+          couponId: '2104816892049805316',
+          couponIds: '2104816892049805316',
+          couponName: '会员日折扣券',
+          couponNames: '会员日折扣券',
+          couponCount: '1',
+        },
+        x: 760,
+        y: 160,
+      },
+      {
+        id: 'n5',
+        name: '结束',
+        type: '结束',
+        config: '完成',
+        x: 980,
+        y: 160,
+      },
+    ],
+    edges: [link('n1', 'n2'), link('n2', 'n3'), link('n3', 'n4'), link('n4', 'n5')],
+  };
+}
+
+function recentActivityTimestamp(daysAgo: number, hour = 10, minute = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(hour)}:${pad(minute)}:00`;
+}
+
+/** 单触达演示活动：开始 → 选人 → 一个触达 → 结束 */
+function singleReachCanvas(
+  activityId: string,
+  reach: {
+    name: string;
+    config: string;
+    audience: string;
+    meta?: Record<string, any>;
+  },
+): CanvasSnap {
+  const reachId = buildReachId(activityId, 'n3');
+  const link = (source: string, target: string): DesignEdge => ({
+    id: `e_${activityId}_${source}_${target}`,
+    source,
+    target,
+    sourceSide: 'right',
+    targetSide: 'left',
+  });
+  return {
+    nodes: [
+      {
+        id: 'n1',
+        name: '开始',
+        type: '开始',
+        config: '即时运行',
+        meta: { execMode: 'immediate' },
+        x: 100,
+        y: 160,
+      },
+      {
+        id: 'n2',
+        name: '选人',
+        type: '人群',
+        config: reach.audience,
+        meta: {
+          audienceSource: 'tag',
+          tagGroup: '行为类',
+          tagName: reach.audience,
+          tagKey: `行为类::${reach.audience}`,
+          tagKeys: `行为类::${reach.audience}`,
+        },
+        x: 320,
+        y: 160,
+      },
+      {
+        id: 'n3',
+        name: reach.name,
+        type: '触达',
+        config: reach.config,
+        meta: { reachId, reachName: reach.config, ...(reach.meta || {}) },
+        x: 560,
+        y: 160,
+      },
+      { id: 'n4', name: '结束', type: '结束', config: '完成', x: 800, y: 160 },
+    ],
+    edges: [link('n1', 'n2'), link('n2', 'n3'), link('n3', 'n4')],
+  };
+}
+
+/** 全触达演示活动的画布：开始 → 选人 → 并行 5 个触达 → 结束 */
+function allReachDemoDesignNodes(): DesignNode[] {
+  const rows = allReachDemoBranchRows();
+  const middleY = 280;
+  const reachMeta = (profile: ReportProfile, reachId: string, reachName: string) => {
+    if (profile === 'coupon') {
+      return { reachId, reachName, couponId: 'CP20261010001', couponIds: 'CP20261010001', couponCount: '1' };
+    }
+    if (profile === 'points' || profile === 'recharge') {
+      return { reachId, reachName, points: '200' };
+    }
+    return profile === 'sms-link'
+      ? {
+          reachId,
+          reachName,
+          smsChannel: 'link',
+          smsTemplateKey: 'B',
+          smsContent: '【重庆旅游云】会员专享礼遇已到账，点击链接立即查看。拒收请回复 R',
+          smsLinkUrl: 'https://m.cqlyy.com/act/all-reach',
+        }
+      : {
+          reachId,
+          reachName,
+          smsChannel: 'normal',
+          smsTemplateKey: 'A',
+          smsContent: '【重庆旅游云】本月会员专属礼遇已到账，请留意后续推送。拒收请回复 R',
+          smsLinkUrl: '',
+        };
+  };
+  return [
+    { id: 'n1', name: '开始', type: '开始', config: '即时运行', meta: { execMode: 'immediate' }, x: 80, y: middleY },
+    {
+      id: 'n2',
+      name: '选人',
+      type: '人群',
+      config: '全平台活跃会员',
+      meta: {
+        audienceSource: 'tag',
+        tagGroup: '行为类',
+        tagName: '全平台活跃会员',
+        tagKey: '行为类::全平台活跃会员',
+        tagKeys: '行为类::全平台活跃会员',
+      },
+      x: 260,
+      y: middleY,
+    },
+    ...rows.map((row, index) => ({
+      id: row.key,
+      name:
+        row.profile === 'coupon'
+          ? '小程序发券'
+          : row.profile === 'points'
+            ? '加积分'
+            : row.profile === 'recharge'
+              ? '充值'
+              : '发短信',
+      type: '触达',
+      config: row.name,
+      meta: reachMeta(row.profile, row.reachId, row.name),
+      x: 480,
+      y: 20 + index * 120,
+    })),
+    { id: 'n4', name: '结束', type: '结束', config: '完成', x: 700, y: middleY },
+  ];
+}
+
+function allReachDemoDesignEdges(): DesignEdge[] {
+  const rows = allReachDemoBranchRows();
+  return [
+    { id: `e_${ALL_REACH_DEMO_ID}_n1_n2`, source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+    ...rows.map((row) => ({
+      id: `e_${ALL_REACH_DEMO_ID}_n2_${row.key}`,
+      source: 'n2',
+      target: row.key,
+      sourceSide: 'right',
+      targetSide: 'left',
+    })),
+    ...rows.map((row) => ({
+      id: `e_${ALL_REACH_DEMO_ID}_${row.key}_n4`,
+      source: row.key,
+      target: 'n4',
+      sourceSide: 'right',
+      targetSide: 'left',
+    })),
+  ];
+}
+
+/** 七触达活动：开始 → 选人 → 7 路抽样 → 7 个触达 → 结束 */
+const MULTI7_SMS_LINK =
+  '【重庆旅游云】初冬会员权益已到账：满 300 减 60，温泉与山景民宿再享立减。点击链接查看到账权益与可用券。拒收请回复 R';
+const MULTI7_SMS_PLAIN =
+  '【重庆旅游云】初冬会员权益已备好，优惠券与出行指南请在小程序「我的卡包」查看。拒收请回复 R';
+
+function multi7DemoDesignNodes(): DesignNode[] {
+  const rows = multi7DemoBranchRows();
+  const middleY = 380;
+  const reachMeta = (row: (typeof rows)[number]) => {
+    if (row.profile === 'coupon') {
+      return {
+        reachId: row.reachId,
+        reachName: row.name,
+        baseBatchKey: row.reachId,
+        couponId: 'CP20261113001',
+        couponIds: 'CP20261113001',
+        couponName: '初冬满减券',
+        couponNames: '初冬满减券',
+        couponCount: '1',
+      };
+    }
+    if (row.profile === 'points' || row.profile === 'recharge') {
+      return { reachId: row.reachId, reachName: row.name, baseBatchKey: row.reachId, points: '200' };
+    }
+    if (row.channel === '订阅消息推送') {
+      const linked = row.profile === 'sms-link';
+      return {
+        reachId: row.reachId,
+        reachName: row.name,
+        baseBatchKey: row.reachId,
+        subscribePlatform: '文旅荟',
+        subscribeTemplateId: linked ? 'sub-wlh-coupon' : 'sub-wlh-benefit',
+        subscribeTemplateName: linked ? '卡券到账通知' : '会员权益变更通知',
+      };
+    }
+    const linked = row.profile === 'sms-link';
+    return {
+      reachId: row.reachId,
+      reachName: row.name,
+      baseBatchKey: row.reachId,
+      smsChannel: linked ? 'link' : 'normal',
+      smsTemplateKey: linked ? 'B' : 'A',
+      smsContent: linked ? MULTI7_SMS_LINK : MULTI7_SMS_PLAIN,
+      smsLinkUrl: linked ? 'https://m.cqlyy.com/act/winter-benefit-2026' : '',
+    };
+  };
+  return [
+    { id: 'n1', name: '开始', type: '开始', config: '即时运行', meta: { execMode: 'immediate' }, x: 80, y: middleY },
+    {
+      id: 'n2',
+      name: '选人',
+      type: '人群',
+      config: '初冬活跃会员',
+      meta: {
+        audienceSource: 'tag',
+        tagGroup: '行为类',
+        tagName: '初冬活跃会员',
+        tagKey: '行为类::初冬活跃会员',
+        tagKeys: '行为类::初冬活跃会员',
+        audienceCenters: '文旅荟,国企优品,山城工惠,长寿工惠',
+      },
+      x: 260,
+      y: middleY,
+    },
+    ...rows.map((row, index) => ({
+      id: row.sampleKey,
+      name: '随机抽取',
+      type: '处理',
+      config: `按比例抽取 ${Math.round(row.ratio * 100)}%`,
+      meta: { sampleMode: 'ratio', sampleRatio: String(Math.round(row.ratio * 100)) },
+      x: 440,
+      y: 20 + index * 120,
+    })),
+    ...rows.map((row, index) => ({
+      id: row.key,
+      name: row.channel,
+      type: '触达',
+      config: row.name,
+      meta: reachMeta(row),
+      x: 640,
+      y: 20 + index * 120,
+    })),
+    { id: 'n5', name: '结束', type: '结束', config: '完成', x: 860, y: middleY },
+  ];
+}
+
+function multi7DemoDesignEdges(): DesignEdge[] {
+  const rows = multi7DemoBranchRows();
+  return [
+    { id: `e_${MULTI7_DEMO_ID}_n1_n2`, source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+    ...rows.map((row) => ({
+      id: `e_${MULTI7_DEMO_ID}_n2_${row.sampleKey}`,
+      source: 'n2',
+      target: row.sampleKey,
+      sourceSide: 'right',
+      targetSide: 'left',
+    })),
+    ...rows.map((row) => ({
+      id: `e_${MULTI7_DEMO_ID}_${row.sampleKey}_${row.key}`,
+      source: row.sampleKey,
+      target: row.key,
+      sourceSide: 'right',
+      targetSide: 'left',
+    })),
+    ...rows.map((row) => ({
+      id: `e_${MULTI7_DEMO_ID}_${row.key}_n5`,
+      source: row.key,
+      target: 'n5',
+      sourceSide: 'right',
+      targetSide: 'left',
+    })),
+  ];
+}
+
+/** 4 个单触达演示活动的运行结果基数（选人 / 触达成功 / 触达失败） */
+const REPORT_PROFILE_SEEDS: Record<
+  string,
+  { entered: number; reachSuccess: number; reachFail: number }
+> = {
+  ACT_REPORT_SMS_NOLINK: { entered: 12860, reachSuccess: 12214, reachFail: 646 },
+  ACT_REPORT_COUPON: { entered: 8420, reachSuccess: 8031, reachFail: 389 },
+  ACT_REPORT_POINTS: { entered: 6780, reachSuccess: 6463, reachFail: 317 },
+  ACT_REPORT_RECHARGE: { entered: 5240, reachSuccess: 5036, reachFail: 204 },
+};
+
 let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
   const status = ACTIVITY_STATUSES[i % ACTIVITY_STATUSES.length];
   const creator = APPROVER_POOL[i % 3];
   const approver = APPROVER_POOL[(i + 1) % 3];
   const createdAt = `2026-0${(i % 6) + 1}-${String(10 + (i % 15)).padStart(2, '0')} 10:00:00`;
   const executed =
-    status === '进行中' || status === '已暂停' || status === '已结束'
+    status === '进行中' || status === '已结束'
       ? `2026-0${(i % 6) + 1}-${String(12 + (i % 10)).padStart(2, '0')} ${String(9 + (i % 8)).padStart(2, '0')}:30:00`
       : undefined;
   return {
@@ -1834,7 +4304,7 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
     mine: creator === 'demo',
     approver: status === '待审批' && i % 7 === 1 ? 'demo' : approver,
     canEdit: ['草稿', '已驳回', '已通过'].includes(status),
-    canDelete: !['进行中', '已暂停'].includes(status),
+    canDelete: status !== '进行中',
     pinned: i === 0,
     centers: seedCenters(i),
   };
@@ -1856,11 +4326,6 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
     approved.approver = 'WangSiyi';
     approved.creator = 'demo';
     approved.mine = true;
-  }
-  const paused = activities.find((a) => a.status === '已暂停');
-  if (paused) {
-    paused.canEdit = false;
-    paused.canDelete = false;
   }
   const silentWake8 = activities.find((a) => a.id === 'ACT202607' || a.name === '沉默大会员唤醒');
   if (silentWake8) {
@@ -1892,10 +4357,374 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
       centers: seedCenters(2),
     });
   }
-  /** 已结束活动必须有执行时间 */
+  /** 多人群去重短信触达：草稿，五选人→去重→五短信→结束 */
+  if (!activities.some((a) => a.id === 'ACT202630' || a.name === '多人群去重短信触达')) {
+    activities.unshift({
+      id: 'ACT202630',
+      name: '多人群去重短信触达',
+      status: '草稿',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-10-20 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'WangSiyi',
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      centers: seedCenters(3),
+    });
+  }
+  /** 优惠券到期提醒：原草稿改名为「…-1」，状态仍草稿；另增进行中正本 */
+  {
+    const draftCe = activities.find((a) => a.id === 'ACT202631');
+    if (draftCe) {
+      draftCe.name = '优惠券到期提醒短信-1';
+      // 状态保持原样（种子为草稿）
+    } else if (!activities.some((a) => a.name === '优惠券到期提醒短信-1')) {
+      activities.unshift({
+        id: 'ACT202631',
+        name: '优惠券到期提醒短信-1',
+        status: '草稿',
+        catalog: '文旅营销',
+        creator: 'demo',
+        createdAt: '2026-10-20 11:00:00',
+        periodic: true,
+        mine: true,
+        approver: 'WangSiyi',
+        canEdit: true,
+        canDelete: true,
+        pinned: false,
+        centers: seedCenters(4),
+      });
+    }
+    if (!activities.some((a) => a.id === 'ACT202632' || a.name === '优惠券到期提醒短信')) {
+      activities.unshift({
+        id: 'ACT202632',
+        name: '优惠券到期提醒短信',
+        status: '进行中',
+        catalog: '文旅营销',
+        creator: 'demo',
+        createdAt: '2026-10-20 11:00:00',
+        executedAt: '2026-10-22 10:00:00',
+        periodic: true,
+        mine: true,
+        approver: 'WangSiyi',
+        canEdit: false,
+        canDelete: false,
+        pinned: false,
+        centers: seedCenters(4),
+      });
+    }
+  }
+  /** 已结束活动的真实记录样例：首页趋势图按各自起止时间铺平顶色块，四段互不重叠便于对照。 */
+  const recentTrendActivitySeeds: ActivityRow[] = [
+    {
+      id: 'ACT_TREND_DEMO_1',
+      name: '文旅荟会员回访活动',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: recentActivityTimestamp(9, 9, 0),
+      executedAt: recentActivityTimestamp(8, 10, 0),
+      endAt: recentActivityTimestamp(5, 13, 30),
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟'],
+    },
+    {
+      id: 'ACT_TREND_DEMO_2',
+      name: '国企优品会员日触达',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: recentActivityTimestamp(15, 9, 0),
+      executedAt: recentActivityTimestamp(14, 10, 0),
+      endAt: recentActivityTimestamp(12, 18, 0),
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['国企优品', '山城工惠'],
+    },
+    {
+      id: 'ACT_TREND_DEMO_3',
+      name: '山城工惠秋日权益活动',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: recentActivityTimestamp(13, 10, 0),
+      executedAt: recentActivityTimestamp(13, 15, 0),
+      endAt: recentActivityTimestamp(10, 9, 0),
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['山城工惠'],
+    },
+    {
+      id: 'ACT_TREND_DEMO_4',
+      name: '长寿工惠活跃会员召回',
+      status: '进行中',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: recentActivityTimestamp(2, 9, 0),
+      executedAt: recentActivityTimestamp(2, 10, 0),
+      periodic: true,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: false,
+      pinned: false,
+      centers: ['长寿工惠'],
+    },
+  ];
+  recentTrendActivitySeeds.forEach((activity) => {
+    if (!activities.some((existing) => existing.id === activity.id)) activities.unshift(activity);
+  });
+
+  /** 已结束活动必须有运行时间 */
   activities.forEach((a) => {
     if (a.status === '已结束' && !a.executedAt) {
       a.executedAt = a.createdAt?.replace('10:00:00', '09:30:00') || '2026-07-08 10:00:00';
+    }
+  });
+  /** 审批矩阵演示：补齐本人/非本人 × 六种状态中缺失的三个单元 */
+  const approvalMatrixActivities: ActivityRow[] = [
+    {
+      id: 'ACT_MATRIX_SELF_REJECTED',
+      name: '审批矩阵-本人已驳回',
+      status: '已驳回',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-10-23 09:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'WangSiyi',
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      centers: ['长寿工惠', '山城工惠'],
+      ...buildApprovalMatrixCanvas('ACT_MATRIX_SELF_REJECTED'),
+    },
+    {
+      id: 'ACT_MATRIX_OTHER_APPROVED',
+      name: '审批矩阵-非本人已通过',
+      status: '已通过',
+      catalog: '文旅营销',
+      creator: 'WangSiyi',
+      createdAt: '2026-10-23 10:00:00',
+      executedAt: '2026-10-24 09:30:00',
+      periodic: false,
+      mine: false,
+      approver: 'JiangYajuan',
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      centers: ['长寿工惠', '山城工惠'],
+      ...buildApprovalMatrixCanvas('ACT_MATRIX_OTHER_APPROVED'),
+    },
+    {
+      id: 'ACT_MATRIX_OTHER_REJECTED',
+      name: '审批矩阵-非本人已驳回',
+      status: '已驳回',
+      catalog: '文旅营销',
+      creator: 'JiangYajuan',
+      createdAt: '2026-10-23 11:00:00',
+      periodic: false,
+      mine: false,
+      approver: 'WangSiyi',
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      centers: ['长寿工惠', '山城工惠'],
+      ...buildApprovalMatrixCanvas('ACT_MATRIX_OTHER_REJECTED'),
+    },
+    {
+      id: 'ACT_MATRIX_SELF_APPROVED',
+      name: '审批矩阵-本人已通过',
+      status: '已通过',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-10-24 09:00:00',
+      executedAt: '2026-10-25 09:30:00',
+      periodic: false,
+      mine: true,
+      approver: 'WangSiyi',
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      centers: ['长寿工惠', '山城工惠'],
+      ...buildApprovalMatrixCanvas('ACT_MATRIX_SELF_APPROVED'),
+    },
+  ];
+  approvalMatrixActivities.forEach((activity) => {
+    if (!activities.some((existing) => existing.id === activity.id)) {
+      activities.push(activity);
+    }
+  });
+
+  /**
+   * 4 个单触达「已结束」活动：用于演示不同触达方式的运行结果口径
+   * 1) 短信（无短链）：访问/参与/转化无法归因 → --，窗口 30 天
+   * 2) 优惠券：访问小程序 / 核销 / 订单人数 / 订单金额，窗口 30 天
+   * 3) 积分：访问小程序 / 订单人数 / 订单金额，窗口 30 天
+   * 4) 充值：访问小程序 / 订单人数 / 订单金额，窗口 30 天
+   */
+  const reportProfileSeeds: ActivityRow[] = [
+    {
+      id: 'ACT_REPORT_SMS_NOLINK',
+      name: '会员关怀短信触达（无短链）',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-07-18 09:00:00',
+      executedAt: '2026-07-20 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟', '长寿工惠'],
+      reportProfile: 'sms-no-link',
+      ...singleReachCanvas('ACT_REPORT_SMS_NOLINK', {
+        name: '发短信',
+        config: '会员关怀·无短链',
+        audience: '近90天沉默会员',
+        meta: {
+          smsChannel: 'normal',
+          smsTemplateKey: 'A',
+          smsContent: '【重庆旅游云】本月会员专属礼遇已到账，请留意后续推送。拒收请回复 R',
+          smsLinkUrl: '',
+          smsChannelCode: '',
+        },
+      }),
+    },
+    {
+      id: 'ACT_REPORT_COUPON',
+      name: '文旅荟优惠券专享',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-09-12 10:00:00',
+      executedAt: '2026-09-15 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟'],
+      reportProfile: 'coupon',
+      ...singleReachCanvas('ACT_REPORT_COUPON', {
+        name: '小程序发券',
+        config: '文旅荟满减券',
+        audience: '文旅荟高活跃会员',
+        meta: {
+          couponId: 'CP20260915001',
+          couponIds: 'CP20260915001',
+          couponCount: '1',
+        },
+      }),
+    },
+    {
+      id: 'ACT_REPORT_POINTS',
+      name: '文旅荟积分回馈',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-09-19 10:00:00',
+      executedAt: '2026-09-22 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟'],
+      reportProfile: 'points',
+      ...singleReachCanvas('ACT_REPORT_POINTS', {
+        name: '加积分',
+        config: '赠送 200 积分',
+        audience: '文旅荟积分会员',
+        meta: { points: '200' },
+      }),
+    },
+    {
+      id: 'ACT_REPORT_RECHARGE',
+      name: '国企优品充值权益',
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-09-25 10:00:00',
+      executedAt: '2026-09-28 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['国企优品', '山城工惠'],
+      reportProfile: 'recharge',
+      ...singleReachCanvas('ACT_REPORT_RECHARGE', {
+        name: '充值',
+        config: '充值 200 优品值',
+        audience: '国企优品沉睡会员',
+        meta: { points: '200' },
+      }),
+    },
+    {
+      id: ALL_REACH_DEMO_ID,
+      name: ALL_REACH_DEMO_NAME,
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-10-08 10:00:00',
+      executedAt: '2026-10-10 10:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟', '国企优品', '山城工惠', '长寿工惠'],
+      reportProfile: 'multi-reach',
+      nodes: allReachDemoDesignNodes(),
+      edges: allReachDemoDesignEdges(),
+    },
+    {
+      id: MULTI7_DEMO_ID,
+      name: MULTI7_DEMO_NAME,
+      status: '已结束',
+      catalog: '文旅营销',
+      creator: 'demo',
+      createdAt: '2026-11-11 15:20:00',
+      executedAt: '2026-11-13 09:30:00',
+      endAt: '2026-11-15 18:00:00',
+      periodic: false,
+      mine: true,
+      approver: 'demo',
+      canEdit: false,
+      canDelete: true,
+      pinned: false,
+      centers: ['文旅荟', '国企优品', '山城工惠', '长寿工惠'],
+      reportProfile: 'multi-reach',
+      nodes: multi7DemoDesignNodes(),
+      edges: multi7DemoDesignEdges(),
+    },
+  ];
+  reportProfileSeeds.forEach((activity) => {
+    if (!activities.some((existing) => existing.id === activity.id)) {
+      activities.unshift(activity);
     }
   });
 })();
@@ -1908,13 +4737,30 @@ export function getActivitySourceForAnalytics() {
     status: a.status,
     centers: a.centers,
     executedAt: a.executedAt,
+    endAt: a.endAt,
+    periodic: a.periodic,
     createdAt: a.createdAt,
     pinned: a.pinned,
+    creator: a.creator,
   }));
 }
 
 function findActivityRow(id: string) {
   return activities.find((a) => a.id === id);
+}
+
+/**
+ * 生成不重复的活动 ID。
+ * 原实现 `Date.now() % 1000000` 在同毫秒内连续建/复制会撞号，
+ * 撞号后列表出现重复主键、画布快照互相覆盖，故此处探测占用后再取号。
+ */
+function nextActivityId() {
+  const base = Date.now();
+  for (let i = 0; i < 1000; i += 1) {
+    const id = `ACT${(base + i) % 1000000}`;
+    if (!activities.some((a) => a.id === id)) return id;
+  }
+  return `ACT${(base + 1000) % 1000000}`;
 }
 
 function patchActivityRow(id: string, patch: Partial<ActivityRow>) {
@@ -1962,11 +4808,11 @@ function hydrateCanvasesFromStorage() {
 }
 
 function canEditActivityCanvas(status?: string) {
-  return !['待审批', '进行中', '已暂停', '已结束'].includes(String(status || ''));
+  return !['待审批', '进行中', '已结束'].includes(String(status || ''));
 }
 
 function isExecutedActivityStatus(status: string) {
-  return ['进行中', '已暂停', '已结束'].includes(status);
+  return ['进行中', '已结束'].includes(status);
 }
 
 let localTemplates: Array<Record<string, any>> = [
@@ -1981,6 +4827,7 @@ let localTemplates: Array<Record<string, any>> = [
     updatedAt: '2026-09-22 11:00:00',
     mine: true,
     periodic: true,
+    remark: '生日前 3 天发送祝福短信 + 生日券',
     centers: seedCenters(2),
   },
   ...Array.from({ length: 10 }).map((_, i) => ({
@@ -1994,33 +4841,96 @@ let localTemplates: Array<Record<string, any>> = [
     updatedAt: `2026-0${(i % 5) + 1}-${String(16 + (i % 10)).padStart(2, '0')} 10:00:00`,
     mine: i % 2 === 0,
     periodic: i % 3 === 0,
+    remark: [
+      '新客入园后 24 小时内推送欢迎礼包',
+      '复购满 2 次触发游轮升舱券',
+      '生日当月专属关怀触达',
+      '连续 90 天未到店自动召回',
+    ][i % 4],
     centers: seedCenters(i),
   })),
 ];
 
 hydrateCanvasesFromStorage();
 
-const activityExecRecords = Array.from({ length: 20 }).map((_, i) => {
-  const status = ['待执行', '执行中', '成功', '失败', '部分成功'][i % 5];
-  const targetCount = 8000 + i * 137;
-  const reachSuccess = status === '待执行' ? 0 : Math.floor(targetCount * (0.7 + (i % 5) * 0.04));
-  const reachFail = status === '待执行' ? 0 : Math.floor(targetCount * (0.02 + (i % 4) * 0.01));
-  const day = String(20 - (i % 15)).padStart(2, '0');
-  const hour = String(8 + (i % 10)).padStart(2, '0');
-  return {
-    id: `AER${i + 1}`,
-    activityId: `ACT${202600 + (i % 8)}`,
-    activityName: ['乐和乐都亲子年卡召回', '国企优品会员日促销', '沉默大会员唤醒', '中秋团圆礼遇触达'][i % 4],
-    periodic: i % 3 === 0,
-    status,
-    startAt: status === '待执行' ? '' : `2026-07-${day} ${hour}:05:00`,
-    endAt: ['待执行', '执行中'].includes(status) ? '' : `2026-07-${day} ${hour}:40:00`,
-    targetCount,
-    reachSuccess,
-    reachFail,
-    centers: seedCenters(i),
-  };
-});
+type ExecRecord = {
+  id: string;
+  activityId: string;
+  activityName: string;
+  reportProfile?: ReportProfile;
+  periodic: boolean;
+  /** latest = 活动最近一次运行（与运行结果同源）；previous = 历史某次运行（按本条自身口径） */
+  variant: 'latest' | 'previous';
+  status: string;
+  startAt: string;
+  endAt: string;
+  targetCount: number;
+  reachSuccess: number;
+  reachFail: number;
+  centers: string[];
+};
+
+/**
+ * 运行记录：直接取自真实活动（已进入运行态且有运行时间），
+ * 目标 / 触达成功 / 触达失败与活动运行结果同源（activityReportMetrics），
+ * 避免同一活动在「运行记录」与「运行结果」出现两套人数。
+ */
+const activityExecRecords: ExecRecord[] = (() => {
+  const executed = activities.filter(
+    (a) => a.executedAt && ['进行中', '已结束'].includes(a.status),
+  );
+  const rows: ExecRecord[] = executed.map((activity, i) => {
+    const summary = activityReportMetrics(activity).summary as any;
+    const running = activity.status === '进行中';
+    const startAt = String(activity.executedAt);
+    return {
+      id: `AER${i + 1}`,
+      activityId: activity.id,
+      activityName: activity.name,
+      reportProfile: activity.reportProfile,
+      periodic: Boolean(activity.periodic),
+      variant: 'latest',
+      status: running ? '运行中' : '成功',
+      startAt,
+      endAt: running ? '' : shiftDateTime(startAt, 40),
+      targetCount: summary.entered,
+      reachSuccess: summary.reachSuccess,
+      reachFail: summary.reachFail,
+      centers: activity.centers || [],
+    };
+  });
+  /**
+   * 周期活动补一条「上一次运行」记录，用于演示失败 / 部分成功状态。
+   * 该次运行与最近一次不是同一批结果，因此单列 variant=previous，报告页按这条自身的人数展示。
+   */
+  const previousSeeds: Array<{ id: string; status: string; okRate: number }> = [
+    { id: 'ACT202604', status: '失败', okRate: 0 },
+    { id: 'ACT202609', status: '部分成功', okRate: 0.86 },
+  ];
+  previousSeeds.forEach((seed, idx) => {
+    const activity = executed.find((a) => a.id === seed.id);
+    if (!activity) return;
+    const { entered } = genericActivityStats(activity.id);
+    const reachSuccess = Math.floor(entered * seed.okRate);
+    const startAt = shiftDateTime(String(activity.executedAt), -6 * 24 * 60);
+    rows.push({
+      id: `AER2${idx + 1}`,
+      activityId: activity.id,
+      activityName: activity.name,
+      reportProfile: activity.reportProfile,
+      periodic: Boolean(activity.periodic),
+      variant: 'previous',
+      status: seed.status,
+      startAt,
+      endAt: shiftDateTime(startAt, 12),
+      targetCount: entered,
+      reachSuccess,
+      reachFail: entered - reachSuccess,
+      centers: activity.centers || [],
+    });
+  });
+  return rows.sort((a, b) => (a.startAt < b.startAt ? 1 : -1));
+})();
 
 type RouteContext = {
   params: Record<string, any>;
@@ -2093,17 +5003,76 @@ const routes: RouteDef[] = [
   {
     method: 'GET',
     path: '/api/analytics/overview',
-    handler: ({ params }) => ({
-      success: true,
-      data: buildAnalyticsOverview(
+    handler: ({ params }) => {
+      const overview = buildAnalyticsOverview(
         String(params.centers || ''),
         String(params.salesRange || params.range || 'month'),
         String(params.topRange || params.range || 'week'),
         String(params.assetRange || 'month'),
         String(params.memberCenters || params.centers || ''),
         getActivitySourceForAnalytics(),
-      ),
-    }),
+        String(params.activityCreator || ''),
+        String(params.channelRange || 'month'),
+        String(params.productRange || 'month'),
+      );
+      /**
+       * 首页「营销活动」只展示含短信触达节点的活动：
+       * - 无短信节点的活动（仅发券 / 积分 / 充值）整行剔除；
+       * - 单短信节点活动：一行，指标取该活动运行结果；
+       * - 多短信节点活动（如中秋团圆礼遇触达）：父行为各短信节点之和，子行为各短信节点。
+       */
+      const sumOrNull = (list: any[], key: string) =>
+        list.some((x) => x[key] == null) ? null : list.reduce((s, x) => s + (x[key] || 0), 0);
+      overview.topActivities = overview.topActivities
+        .map((row) => {
+          const [activityId] = row.id.split('::');
+          const activity = findActivityRow(activityId);
+          if (!activity) return row;
+          const profile = (activity.reportProfile || 'generic') as ReportProfile;
+          /** 发券 / 积分 / 充值 三类没有短信节点，不在首页展示 */
+          if (profile === 'coupon' || profile === 'points' || profile === 'recharge') return null;
+          const reportMetrics = activityReportMetrics(activity);
+          /** 分桶里只保留短信节点（coupon 分桶为发券节点；订阅消息、积分、充值不进短信榜单） */
+          const smsBuckets = (reportMetrics.reachBuckets || []).filter(
+            (bucket) =>
+              (bucket.profile === 'sms-link' || bucket.profile === 'sms-no-link') &&
+              (!bucket.channel || bucket.channel === '发短信'),
+          );
+          const summary = smsBuckets[0]?.summary || reportMetrics.summary;
+          if (smsBuckets.length > 1) {
+            const children = smsBuckets.map((bucket) => ({
+              id: `${activity.id}::${bucket.id}`,
+              name: bucket.name,
+              status: row.status,
+              /** 触达人数取该节点触达成功人数，与运行结果同口径 */
+              reachUsers: bucket.summary.reachSuccess ?? 0,
+              visitUsers: bucket.summary.visitUsers ?? null,
+              participateUsers: bucket.summary.participateUsers ?? null,
+              convertUsers: bucket.summary.orderUsers ?? null,
+              channel: '短信',
+              activityTime: row.activityTime,
+            }));
+            return {
+              ...row,
+              reachUsers: children.reduce((s, x) => s + x.reachUsers, 0),
+              visitUsers: sumOrNull(children, 'visitUsers'),
+              participateUsers: sumOrNull(children, 'participateUsers'),
+              convertUsers: sumOrNull(children, 'convertUsers'),
+              children,
+            } as any;
+          }
+          return {
+            ...row,
+            reachUsers: summary.reachSuccess ?? row.reachUsers,
+            /** 与运行结果同源；无法归因（短信无短链）时为 null，首页显示 -- */
+            visitUsers: summary.visitUsers ?? null,
+            participateUsers: summary.participateUsers ?? null,
+            convertUsers: summary.orderUsers ?? null,
+          } as any;
+        })
+        .filter(Boolean) as typeof overview.topActivities;
+      return { success: true, data: overview };
+    },
   },
   {
     method: 'GET',
@@ -2259,14 +5228,22 @@ const routes: RouteDef[] = [
               crowdName: '重宾粽礼意向客群',
               channel: '小程序发券',
               result: '成功',
+              touchStatus: '已触达',
+              visited: '是',
+              participated: '是',
+              converted: '是',
               executedAt: '2026-07-08 10:00:00',
             },
             {
               activityId: 'ACT202607',
               activityName: '沉默大会员唤醒',
               crowdName: '惠游重庆新客礼遇',
-              channel: '发优惠券',
+              channel: '小程序发券',
               result: '成功',
+              touchStatus: '已触达',
+              visited: '是',
+              participated: '否',
+              converted: '否',
               executedAt: '2026-07-05 09:30:00',
             },
             {
@@ -2275,45 +5252,53 @@ const routes: RouteDef[] = [
               crowdName: '亲子乐园年卡意向客',
               channel: '短信',
               result: '成功',
+              touchStatus: '已触达',
+              visited: '否',
+              participated: '否',
+              converted: '否',
               executedAt: '2026-06-28 14:00:00',
             },
             {
               activityId: 'ACT202604',
               activityName: '高价值客户专属礼',
               crowdName: '国企优品高价值客户',
-              channel: '企微发消息（二期）',
+              channel: '订阅消息推送',
               result: '成功',
+              touchStatus: '未触达',
+              visited: '否',
+              participated: '否',
+              converted: '否',
               executedAt: '2026-06-20 11:00:00',
             },
           ],
           dynamics: [
             {
               id: 'd1',
-              time: '2026-07-12 08:15:00',
+              time: '2026-10-28 08:15:00',
               type: '登录',
               content: '登录惠游重庆小程序',
             },
             {
               id: 'd2',
-              time: '2026-07-11 18:00:00',
+              time: '2026-10-27 18:00:00',
               type: '评价',
               content: '对主订单号 2109588294996295682 评分 5 分：体验很好',
             },
             {
               id: 'd3',
-              time: '2026-07-10 12:05:00',
+              time: '2026-10-26 12:05:00',
               type: '积分',
               content: '下单获得积分 +198',
             },
             {
               id: 'd4',
-              time: '2026-07-10 12:00:00',
+              time: '2026-10-26 12:00:00',
               type: '优惠券',
               content: '核销优惠券「召回券」（主订单号 2109588294996295682）',
             },
             {
               id: 'd5',
-              time: '2026-07-10 09:10:00',
+              time: '2026-10-25 09:10:00',
               type: '订单',
               content: '购买「金刀峡景区大门票」×1，金额 198 元，平台：金刀峡；使用优惠券：召回券',
             },
@@ -2377,7 +5362,7 @@ const routes: RouteDef[] = [
               productName: '金刀峡景区大门票',
               amount: 198,
               status: '已完成',
-              time: '2026-07-10 09:10:00',
+              time: '2026-10-25 09:10:00',
               couponName: '召回券',
               reviewScore: 5,
               reviewContent: '体验很好',
@@ -2429,7 +5414,7 @@ const routes: RouteDef[] = [
         list = list.filter((x) => x.name.includes(String(keyword)) || x.id.includes(String(keyword)));
       }
       if (creator) {
-        list = list.filter((x) => x.creator.includes(String(creator)));
+        list = list.filter((x) => userKeywordMatched(x.creator, String(creator)));
       }
       if (type && type !== '不限') {
         list = list.filter((x) => x.type === type);
@@ -2454,7 +5439,7 @@ const routes: RouteDef[] = [
         }
       }
       if (onlyMine === 'true' || onlyMine === '1') {
-        list = list.filter((x) => x.creator === String(currentUser));
+        list = list.filter((x) => isSameUser(x.creator, String(currentUser)));
       }
       list.sort((a, b) => {
         const ka = a.updatedAt || a.createdAt || '';
@@ -2480,7 +5465,7 @@ const routes: RouteDef[] = [
         success: true,
         data: {
           count: estimateCrowdSize(includeTags, excludeTags),
-          asOf: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          asOf: localDateTime(),
         },
       };
     },
@@ -2502,7 +5487,7 @@ const routes: RouteDef[] = [
       if (crowdTagsOverlap(includeTags, excludeTags)) {
         return { success: false, errorMessage: '同一标签不能同时出现在包含与排除条件中' };
       }
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const calc = beginCalculating();
       const crowd = {
         id: String(240000 + (Date.now() % 10000)),
@@ -2552,7 +5537,7 @@ const routes: RouteDef[] = [
       if (crowdTagsOverlap(includeTags, excludeTags)) {
         return { success: false, errorMessage: '同一标签不能同时出现在包含与排除条件中' };
       }
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const calc = body.startCalc !== false ? beginCalculating() : {};
       crowds[idx] = {
         ...crowds[idx],
@@ -2596,7 +5581,7 @@ const routes: RouteDef[] = [
     handler: ({ pathParams }) => {
       const idx = crowds.findIndex((c) => c.id === pathParams.id);
       if (idx < 0) return { success: false, errorMessage: '人群不存在' };
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       crowds[idx] = {
         ...crowds[idx],
         ...beginCalculating(),
@@ -2664,6 +5649,175 @@ const routes: RouteDef[] = [
     handler: () => ({ success: true }),
   },
   {
+    method: 'POST',
+    path: '/api/crowd-marketing/selection-sessions',
+    handler: ({ data }) => {
+      const body = data || {};
+      const token = `sel_${Date.now().toString(36)}_${(++selectionSequence).toString(36)}`;
+      const session: SelectionSession = {
+        token,
+        activityId: String(body.activityId || ''),
+        reachId: body.reachId ? String(body.reachId) : undefined,
+        filters: body.filters && typeof body.filters === 'object' ? body.filters : {},
+        totalCount: Math.max(0, Number(body.totalCount) || 0),
+        excludeMemberIds: [],
+        createdAt: new Date().toISOString(),
+      };
+      selectionSessions.set(token, session);
+      return { success: true, data: session };
+    },
+  },
+  {
+    method: 'PATCH',
+    path: '/api/crowd-marketing/selection-sessions/:token',
+    handler: ({ pathParams, data }) => {
+      const token = String(pathParams?.token || '');
+      const session = selectionSessions.get(token);
+      if (!session) return { success: false, errorMessage: '选择状态已失效，请重新全选' };
+      const excludeMemberIds: string[] = Array.isArray(data?.excludeMemberIds)
+        ? Array.from(new Set(data.excludeMemberIds.map((value: unknown) => String(value))))
+        : [];
+      session.excludeMemberIds = excludeMemberIds;
+      return {
+        success: true,
+        data: {
+          token: session.token,
+          totalCount: session.totalCount,
+          excludeMemberIds: session.excludeMemberIds,
+          selectedCount: Math.max(0, session.totalCount - session.excludeMemberIds.length),
+        },
+      };
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/tag-center/secondary-tags',
+    handler: ({ data }) => {
+      const body = data || {};
+      const tag = String(body.tag || '').trim();
+      const selectionToken = String(body.selectionToken || '').trim();
+      const selection = selectionToken ? selectionSessions.get(selectionToken) : undefined;
+      if (selectionToken && !selection) {
+        return { success: false, errorMessage: '选择状态已失效，请重新全选' };
+      }
+      const excludeMemberIds: string[] = Array.isArray(body.excludeMemberIds)
+        ? Array.from(new Set(body.excludeMemberIds.map((value: unknown) => String(value))))
+        : selection?.excludeMemberIds || [];
+      const activityName = String(
+        body.activityName || (selection?.activityId ? `活动 ${selection.activityId}` : ''),
+      ).trim() || '营销活动';
+      const creator = String(body.creator || 'demo').trim() || 'demo';
+      const now = String(body.createdAt || localDateTime());
+      if (!tag) return { success: false, errorMessage: '请填写标签名称' };
+      if (secondaryTags.some((item) => item.tag === tag)) {
+        return { success: false, errorMessage: '标签名称已存在，请换一个名称' };
+      }
+      const item: SecondaryTagMeta = {
+        group: '二次打标',
+        tag,
+        description: String(body.description || '').trim() || undefined,
+        centers: migrateCentersList(body.centers).length
+          ? migrateCentersList(body.centers)
+          : [MARKETING_CENTERS[0]],
+        creator,
+        createdAt: now,
+        updatedAt: now,
+        activityName,
+        count: selection
+          ? Math.max(0, selection.totalCount - excludeMemberIds.length)
+          : Number(body.count) || 0,
+        memberIds: selectionToken
+          ? undefined
+          : Array.isArray(body.memberIds)
+            ? body.memberIds.map(String)
+            : undefined,
+        selectionToken: selectionToken || undefined,
+        excludeMemberIds: selectionToken ? excludeMemberIds : undefined,
+      };
+      secondaryTags = [item, ...secondaryTags];
+      persistSecondaryTags();
+      return { success: true, data: item };
+    },
+  },
+  {
+    /** 给已勾选会员打上「已存在的」二次打标标签（不新建标签） */
+    method: 'POST',
+    path: '/api/tag-center/secondary-tags/apply',
+    handler: ({ data }) => {
+      const body = data || {};
+      const tag = String(body.tag || '').trim();
+      if (!tag) return { success: false, errorMessage: '请选择二次打标标签' };
+      const item = secondaryTags.find((x) => x.tag === tag);
+      if (!item) return { success: false, errorMessage: '二次打标标签不存在' };
+      const selectionToken = String(body.selectionToken || '').trim();
+      const selection = selectionToken ? selectionSessions.get(selectionToken) : undefined;
+      const excludeMemberIds: string[] = Array.isArray(body.excludeMemberIds)
+        ? Array.from(new Set(body.excludeMemberIds.map((value: unknown) => String(value))))
+        : item.excludeMemberIds || [];
+      const memberIds: string[] | undefined = Array.isArray(body.memberIds)
+        ? Array.from(new Set<string>(body.memberIds.map((value: unknown) => String(value))))
+        : undefined;
+      const delta = memberIds?.length
+        ? memberIds.filter((id) => !(item.memberIds || []).includes(id)).length
+        : selection
+          ? Math.max(0, selection.totalCount - excludeMemberIds.length)
+          : Number(body.count) || 0;
+      const mergedIds = memberIds?.length
+        ? Array.from(new Set([...(item.memberIds || []), ...memberIds]))
+        : item.memberIds;
+      const nextCenters = Array.from(
+        new Set([...(item.centers || []), ...migrateCentersList(body.centers)]),
+      );
+      const next: SecondaryTagMeta = {
+        ...item,
+        centers: nextCenters.length ? nextCenters : item.centers,
+        count: (item.count || 0) + delta,
+        memberIds: mergedIds,
+        updatedAt: localDateTime(),
+      };
+      secondaryTags = secondaryTags.map((x) => (x.tag === tag ? next : x));
+      persistSecondaryTags();
+      return { success: true, data: next };
+    },
+  },
+  {
+    method: 'PUT',
+    path: '/api/tag-center/secondary-tags',
+    handler: ({ data }) => {
+      const body = data || {};
+      const currentTag = String(body.currentTag || '').trim();
+      const nextTag = String(body.tag || currentTag).trim();
+      const item = secondaryTags.find((x) => x.tag === currentTag);
+      if (!item) return { success: false, errorMessage: '二次打标标签不存在' };
+      if (!nextTag) return { success: false, errorMessage: '请填写标签名称' };
+      if (secondaryTags.some((x) => x.tag === nextTag && x.tag !== currentTag)) {
+        return { success: false, errorMessage: '标签名称已存在，请换一个名称' };
+      }
+      const next = { ...item, tag: nextTag, description: String(body.description || '').trim() || undefined };
+      secondaryTags = secondaryTags.map((x) => (x.tag === currentTag ? next : x));
+      persistSecondaryTags();
+      return { success: true, data: next };
+    },
+  },
+  {
+    method: 'DELETE',
+    path: '/api/tag-center/secondary-tags',
+    handler: ({ data }) => {
+      const tag = String(data?.tag || '').trim();
+      const before = secondaryTags.length;
+      secondaryTags = secondaryTags.filter((x) => x.tag !== tag);
+      if (secondaryTags.length === before) {
+        return { success: false, errorMessage: '二次打标标签不存在' };
+      }
+      if (SECONDARY_TAG_SEEDS.some((seed) => seed.tag === tag)) {
+        secondaryTagDeleted.add(tag);
+        persistSecondaryTagDeleted();
+      }
+      persistSecondaryTags();
+      return { success: true };
+    },
+  },
+  {
     method: 'GET',
     path: '/api/tag-center/person-tags',
     handler: () => {
@@ -2682,13 +5836,19 @@ const routes: RouteDef[] = [
           updatedAt?: string;
           lastRunAt?: string;
           centers?: string[];
+          scopeCenters?: string[];
           calcStatus?: string;
           calcError?: string;
           enabled?: boolean;
+          marketingCount?: number;
         }
       >();
-      tagRules.forEach((r, idx) => {
+      tagRules.forEach((r) => {
         const key = `${r.targetTag.group}::${r.targetTag.tag}`;
+        const ruleScope = ruleScopeCenters(r);
+        const scopeCenters: string[] = ruleScope.length
+          ? ruleScope
+          : resolvePersonTagCenters(r.targetTag.group, r.targetTag.tag);
         map.set(key, {
           group: r.targetTag.group,
           tag: r.targetTag.tag,
@@ -2700,7 +5860,8 @@ const routes: RouteDef[] = [
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
           lastRunAt: r.lastRunAt,
-          centers: r.centers?.length ? r.centers : seedCenters(idx),
+          centers: matchedMemberCenters(r.targetTag.group, r.targetTag.tag, scopeCenters),
+          scopeCenters,
           calcStatus: r.calcStatus || 'success',
           calcError: r.calcError,
           enabled: r.enabled,
@@ -2713,22 +5874,62 @@ const routes: RouteDef[] = [
           counts[key] = (counts[key] || 0) + 1;
         });
       });
+      /** 营销次数：营销活动画布「选人」引用该标签的次数（无引用时给稳定示例值） */
+      const marketingRefs: Record<string, number> = {};
+      const bumpRefs = (raw?: unknown) => {
+        String(raw || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .forEach((k) => {
+            marketingRefs[k] = (marketingRefs[k] || 0) + 1;
+          });
+      };
+      activities.forEach((a: any) => {
+        bumpRefs(a.tagKeys);
+        (Array.isArray(a.nodes) && a.nodes.length ? a.nodes : resolveDesignNodes(a)).forEach(
+          (n: any) => bumpRefs(n?.meta?.tagKeys),
+        );
+      });
+      const marketingCountOf = (key: string) => {
+        if (marketingRefs[key]) return marketingRefs[key];
+        let h = 0;
+        for (let i = 0; i < key.length; i += 1) h = (h * 31 + key.charCodeAt(i)) % 997;
+        return h % 8;
+      };
       const data = Array.from(map.values()).map((row) => ({
         ...row,
         count:
           row.calcStatus === 'calculating' || row.calcStatus === 'failed'
             ? 0
-            : counts[`${row.group}::${row.tag}`] || row.count || 0,
-        centers: (row as any).centers || ['山城工惠'],
+            : counts[`${row.group}::${row.tag}`] ?? 0,
+        marketingCount: marketingCountOf(`${row.group}::${row.tag}`),
+        centers: row.centers || [],
       }));
-      Object.keys(counts).forEach((key, idx) => {
+      secondaryTags.forEach((item) => {
+        data.push({
+          group: item.group,
+          tag: item.tag,
+          count: item.count,
+          marketingCount: marketingCountOf(`${item.group}::${item.tag}`),
+          description: item.description,
+          creator: item.creator,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          centers: item.centers,
+          calcStatus: 'success',
+          enabled: true,
+        });
+      });
+      Object.keys(counts).forEach((key) => {
         if (!map.has(key)) {
           const [group, tag] = key.split('::');
           data.push({
             group,
             tag,
             count: counts[key],
-            centers: seedCenters(idx),
+            marketingCount: marketingCountOf(`${group}::${tag}`),
+            centers: matchedMemberCenters(group, tag),
             calcStatus: 'success',
             enabled: true,
           });
@@ -2754,6 +5955,19 @@ const routes: RouteDef[] = [
       }
       if (enabled === 'true') list = list.filter((x) => x.enabled);
       if (enabled === 'false') list = list.filter((x) => !x.enabled);
+      list = list.map((rule) => {
+        const groupCenters = Array.from(
+          new Set((rule.conditions.ruleGroups || []).flatMap((group) => group.centers || [])),
+        );
+        return {
+          ...rule,
+          centers: groupCenters.length
+            ? groupCenters
+            : rule.centers?.length
+              ? rule.centers
+              : resolvePersonTagCenters(rule.targetTag.group, rule.targetTag.tag),
+        };
+      });
       return pageSlice(list, current, pageSize);
     },
   },
@@ -2786,7 +6000,7 @@ const routes: RouteDef[] = [
       if (!targetTag?.group || !targetTag?.tag) {
         return { success: false, errorMessage: '请选择目标标签' };
       }
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const calc = body.startCalc !== false ? beginCalculating() : { calcStatus: 'success' as const, calcApplied: true, enabled: true };
       const item = {
         id: `RULE${Date.now() % 100000}`,
@@ -2814,7 +6028,7 @@ const routes: RouteDef[] = [
       const idx = tagRules.findIndex((r) => r.id === pathParams.id);
       if (idx < 0) return { success: false, errorMessage: '规则不存在' };
       const body = (data || {}) as any;
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const calc = body.startCalc ? beginCalculating() : {};
       tagRules[idx] = {
         ...tagRules[idx],
@@ -2846,10 +6060,18 @@ const routes: RouteDef[] = [
     method: 'POST',
     path: '/api/tag-center/rules/preview',
     handler: ({ data }) => {
-      const body = data || {};
+      let body: any = data || {};
+      if (typeof body === 'string') {
+        try {
+          body = JSON.parse(body);
+        } catch {
+          body = {};
+        }
+      }
       const conditions = body.conditions || {};
       const centers = Array.isArray(body.centers) ? body.centers.map(String) : undefined;
-      const count = estimateTagCount(conditions);
+      // 与正式计算同口径（组内匹配 + 组间按会员去重），保证第三步人数与列表覆盖人数一致
+      const count = matchMembersByGroups(conditions, centers).size;
       return {
         success: true,
         data: { count, samples: samplesFromConditions(conditions, centers) },
@@ -2868,6 +6090,8 @@ const routes: RouteDef[] = [
         body.targetTag,
         body.source || '一次性打标',
         body.conditions || {},
+        undefined,
+        Array.isArray(body.centers) ? body.centers.map(String) : [],
       );
       return { success: true, data: result };
     },
@@ -2883,7 +6107,7 @@ const routes: RouteDef[] = [
         ...rule,
         ...beginCalculating(),
         lastRunCount: 0,
-        updatedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        updatedAt: localDateTime(),
       };
       persistTagRules();
       return { success: true, data: { started: true, rule: tagRules[idx] } };
@@ -2901,7 +6125,7 @@ const routes: RouteDef[] = [
         if (list.some((t) => t.group === group && t.tag === tag)) count += 1;
       });
       if (!count) count = estimateTagCount({});
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const crowd = {
         id: String(240000 + (Date.now() % 10000)),
         name: body.name || `标签「${tag}」人群`,
@@ -2954,7 +6178,7 @@ const routes: RouteDef[] = [
         list = list.filter((x) => x.type === typeSearch);
       }
       if (creatorSearch) {
-        list = list.filter((x) => x.creator.includes(String(creatorSearch)));
+        list = list.filter((x) => userKeywordMatched(x.creator, String(creatorSearch)));
       }
       if (createdStart) {
         list = list.filter((x) => x.createdAt >= String(createdStart));
@@ -2985,10 +6209,10 @@ const routes: RouteDef[] = [
     handler: () => ({
       success: true,
       data: {
-        productCount: 128,
-        skuCount: 356,
-        productTotal: 128,
-        skuTotal: 356,
+        productCount: PRODUCT_SKU_TOTALS.productCount,
+        skuCount: PRODUCT_SKU_TOTALS.skuCount,
+        productTotal: PRODUCT_SKU_TOTALS.productCount,
+        skuTotal: PRODUCT_SKU_TOTALS.skuCount,
       },
     }),
   },
@@ -3210,19 +6434,25 @@ const routes: RouteDef[] = [
     handler: (ctx) => smsTemplateHandlers.submitTemplate(ctx),
   },
   {
-    method: 'POST',
-    path: '/api/system/sms-templates/:id/approve',
-    handler: (ctx) => smsTemplateHandlers.approveTemplate(ctx),
-  },
-  {
-    method: 'POST',
-    path: '/api/system/sms-templates/:id/reject',
-    handler: (ctx) => smsTemplateHandlers.rejectTemplate(ctx),
-  },
-  {
-    method: 'POST',
-    path: '/api/system/sms-templates/:id/withdraw',
-    handler: (ctx) => smsTemplateHandlers.withdrawTemplate(ctx),
+    /** 删除前查询占用情况：哪些营销活动的「发短信」节点用了该模板 */
+    method: 'GET',
+    path: '/api/system/sms-templates/:id/usage',
+    handler: ({ pathParams }) => {
+      const id = String(pathParams?.id || '');
+      const used = activities
+        .map((act) => ({
+          act,
+          nodes:
+            Array.isArray(act.nodes) && act.nodes.length ? act.nodes : resolveDesignNodes(act),
+        }))
+        .filter(({ nodes }) =>
+          ((nodes || []) as Array<{ meta?: Record<string, any> }>).some(
+            (n) => String(n?.meta?.smsTemplateKey || '') === id,
+          ),
+        )
+        .map(({ act }) => ({ id: act.id, name: act.name, status: act.status }));
+      return { success: true, data: used };
+    },
   },
   {
     method: 'POST',
@@ -3237,6 +6467,26 @@ const routes: RouteDef[] = [
       /** 画布发券节点：券库列表（ID / 名称 / 减免|折扣 / 有效期 / 库存） */
       const all = [
         {
+          id: '2104816892049805301',
+          name: '全平台通用满减券',
+          type: '减免',
+          validFrom: '2026-01-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 60000,
+          tip: '满100减10',
+          center: '通用券',
+        },
+        {
+          id: '2104816892049805302',
+          name: '全平台通用折扣券',
+          type: '折扣',
+          validFrom: '2026-01-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 40000,
+          tip: '95折',
+          center: '通用券',
+        },
+        {
           id: '2104816892049805314',
           name: '中秋满减券',
           type: '减免',
@@ -3244,7 +6494,7 @@ const routes: RouteDef[] = [
           validTo: '2026-09-30 23:59:59',
           stock: 50000,
           tip: '满100减20',
-          center: '文旅惠',
+          center: '文旅荟',
         },
         {
           id: '2104816892049805315',
@@ -3277,7 +6527,17 @@ const routes: RouteDef[] = [
           center: '长寿工惠',
         },
         {
-          id: '2104816892049805318',
+          id: '2104816892049805322',
+          name: '通用会员礼遇券',
+          type: '减免',
+          validFrom: '2026-03-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 30000,
+          tip: '满200减20',
+          center: '通用券',
+        },
+        {
+          id: '2104816892049805323',
           name: '国企优品品牌折扣券',
           type: '折扣',
           validFrom: '2026-06-10 00:00:00',
@@ -3287,7 +6547,7 @@ const routes: RouteDef[] = [
           center: '国企优品',
         },
         {
-          id: '2104816892049805319',
+          id: '2104816892049805324',
           name: '品牌满减券',
           type: '减免',
           validFrom: '2026-06-01 00:00:00',
@@ -3304,7 +6564,7 @@ const routes: RouteDef[] = [
           validTo: '2026-10-31 23:59:59',
           stock: 9600,
           tip: '满300减50',
-          center: '文旅惠',
+          center: '文旅荟',
         },
         {
           id: '2104816892049805321',
@@ -3314,13 +6574,46 @@ const routes: RouteDef[] = [
           validTo: '2026-09-30 23:59:59',
           stock: 15000,
           tip: '9.5折',
-          center: '文旅惠',
+          center: '文旅荟',
         },
+      ];
+      const expanded = [
+        ...all,
+        ...Array.from({ length: 7 }, (_, i) => ({
+          id: `210481689204980536${i}`,
+          name: `通用平台礼遇券${i + 1}`,
+          type: i % 2 === 0 ? '减免' : '折扣',
+          validFrom: '2026-01-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 20000 + i * 1000,
+          tip: i % 2 === 0 ? '满100减10' : '95折',
+          center: '通用券',
+        })),
+        ...Array.from({ length: 17 }, (_, i) => ({
+          id: `21048168920498054${String(i).padStart(2, '0')}`,
+          name: `文旅荟会员专享券${i + 1}`,
+          type: i % 2 === 0 ? '减免' : '折扣',
+          validFrom: '2026-01-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 9000 + i * 1000,
+          tip: i % 2 === 0 ? '满200减20' : '9折',
+          center: '文旅荟',
+        })),
+        ...Array.from({ length: 28 }, (_, i) => ({
+          id: `21048168920498055${String(i).padStart(2, '0')}`,
+          name: `国企优品品牌券${i + 1}`,
+          type: i % 2 === 0 ? '折扣' : '减免',
+          validFrom: '2026-01-01 00:00:00',
+          validTo: '2026-12-31 23:59:59',
+          stock: 7000 + i * 800,
+          tip: i % 2 === 0 ? '85折' : '满300减30',
+          center: '国企优品',
+        })),
       ];
       const center = params.center ? String(params.center) : '';
       const keyword = String(params.keyword || '').trim();
       const type = String(params.type || '').trim();
-      let list = center ? all.filter((c) => c.center === center) : [...all];
+      let list = center ? expanded.filter((c) => c.center === center) : [...expanded];
       if (type && type !== '全部') list = list.filter((c) => c.type === type);
       if (keyword) {
         list = list.filter(
@@ -3352,6 +6645,13 @@ const routes: RouteDef[] = [
         executedAtRange,
       } = params;
       let list = [...activities];
+      // 「周期活动」取开始节点运行方式（周期性运行），随画布实时变化
+      list = list.map((x) => ({
+        ...x,
+        periodic: isPeriodicStartNode(
+          Array.isArray(x.nodes) && x.nodes.length ? x.nodes : resolveDesignNodes(x),
+        ),
+      }));
       if (catalog && catalog !== '所有' && catalog !== '全部') {
         list = list.filter((x) => x.catalog === catalog);
       }
@@ -3359,18 +6659,17 @@ const routes: RouteDef[] = [
         list = list.filter((x) => x.name.includes(String(keyword)));
       }
       if (status && status !== '全部') list = list.filter((x) => x.status === status);
-      if (creator) list = list.filter((x) => x.creator.includes(String(creator)));
+      if (creator) list = list.filter((x) => userKeywordMatched(x.creator, creator));
       if (center) list = list.filter((x) => (x.centers || []).includes(String(center)));
       if (periodic === '是') list = list.filter((x) => x.periodic);
       if (periodic === '否') list = list.filter((x) => !x.periodic);
       if (onlyPeriodic === 'true') list = list.filter((x) => x.periodic);
       if (onlyMine === 'true') {
-        list = list.filter((x) => x.mine || x.creator === currentUser);
+        list = list.filter((x) => x.mine || isSameUser(x.creator, currentUser));
       }
       if (pendingApprove === 'true') {
-        const me = String(currentUser || '');
         list = list.filter(
-          (x) => x.status === '待审批' && String(x.approver || '') === me,
+          (x) => x.status === '待审批' && isSameUser(x.approver, currentUser),
         );
       }
       const inRange = (value: string | undefined, rangeRaw?: unknown) => {
@@ -3385,7 +6684,7 @@ const routes: RouteDef[] = [
       };
       if (createdAtRange) list = list.filter((x) => inRange(x.createdAt, createdAtRange));
       if (executedAtRange) list = list.filter((x) => inRange(x.executedAt, executedAtRange));
-      // 置顶优先；再按执行时间倒序，无执行时间用创建时间
+      // 置顶优先；再按运行时间倒序，无运行时间用创建时间
       list.sort((a, b) => {
         const pin = Number(!!b.pinned) - Number(!!a.pinned);
         if (pin) return pin;
@@ -3414,13 +6713,13 @@ const routes: RouteDef[] = [
       const templateId = String(body.template || 'blank').trim() || 'blank';
       const design = resolveTemplateDesign(templateId);
       const item: ActivityRow = {
-        id: `ACT${Date.now() % 1000000}`,
+        id: nextActivityId(),
         name,
         status: '草稿',
         catalog: body.category || body.catalog || '未分类',
         creator,
-        createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
-        periodic: !!body.periodic,
+        createdAt: localDateTime(),
+        periodic: isPeriodicStartNode(design.nodes),
         mine: true,
         approver,
         canEdit: true,
@@ -3433,6 +6732,62 @@ const routes: RouteDef[] = [
       };
       activities = [item, ...activities];
       appendAudit(creator, '创建活动', item.name);
+      return { success: true, data: item };
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/crowd-marketing/activities/:id/copy',
+    handler: ({ pathParams, data }) => {
+      const source = findActivityRow(pathParams.id);
+      if (!source) return { success: false, errorMessage: '活动不存在' };
+      const body = (data || {}) as Record<string, any>;
+      const creator = String(body.currentUser || body.creator || 'demo');
+      // 审批人沿用源活动；若源审批人不在当前组织可选范围内，取组织内首项
+      const options = getApproverOptionsForCreator(creator);
+      let approver = String(source.approver || '').trim();
+      if (!options.includes(approver)) approver = options[0] || '';
+      const err = validateActivityApprover(creator, approver);
+      if (err) return { success: false, errorMessage: err };
+
+      const newId = nextActivityId();
+      const name = buildCopyActivityName(
+        source.name,
+        activities.map((a) => a.name),
+      );
+      // 画布整体复制；触达身份按新活动 ID 重算，避免批次键与源活动串号
+      const nodes = copyCanvasNodes(
+        Array.isArray(source.nodes) && source.nodes.length
+          ? source.nodes
+          : resolveDesignNodes(source),
+        newId,
+      );
+      const edges = copyCanvasEdges(
+        Array.isArray(source.edges) && source.edges.length
+          ? source.edges
+          : resolveDesignEdges(source) || [],
+      );
+      const item: ActivityRow = {
+        id: newId,
+        name,
+        status: '草稿',
+        catalog: source.catalog,
+        creator,
+        createdAt: localDateTime(),
+        periodic: isPeriodicStartNode(nodes),
+        mine: true,
+        approver,
+        canEdit: true,
+        canDelete: true,
+        pinned: false,
+        centers: source.centers,
+        templateId: source.templateId,
+        nodes,
+        edges,
+      };
+      activities = [item, ...activities];
+      writeCanvasSnap(LS_ACTIVITY_CANVAS, item.id, { nodes, edges });
+      appendAudit(creator, '复制活动', `${source.name} → ${item.name}`);
       return { success: true, data: item };
     },
   },
@@ -3540,7 +6895,7 @@ const routes: RouteDef[] = [
       const item = findActivityRow(pathParams.id);
       if (!item) return { success: false, errorMessage: '活动不存在' };
       if (item.status !== '待审批') return { success: false, errorMessage: '仅待审批活动可通过' };
-      if (String(item.approver || '') !== currentUser) {
+      if (!isSameUser(item.approver, currentUser)) {
         return { success: false, errorMessage: '仅指定审批人可通过' };
       }
       const patched = patchActivityRow(item.id, { status: '已通过', canEdit: true, canDelete: true });
@@ -3556,7 +6911,7 @@ const routes: RouteDef[] = [
       const item = findActivityRow(pathParams.id);
       if (!item) return { success: false, errorMessage: '活动不存在' };
       if (item.status !== '待审批') return { success: false, errorMessage: '仅待审批活动可驳回' };
-      if (String(item.approver || '') !== currentUser) {
+      if (!isSameUser(item.approver, currentUser)) {
         return { success: false, errorMessage: '仅指定审批人可驳回' };
       }
       const patched = patchActivityRow(item.id, { status: '已驳回', canEdit: true, canDelete: true });
@@ -3575,40 +6930,43 @@ const routes: RouteDef[] = [
       const item = findActivityRow(pathParams.id);
       if (!item) return { success: false, errorMessage: '活动不存在' };
       const actor = String((data as any)?.currentUser || 'demo');
-      if (item.status === '已暂停') {
-        const patched = patchActivityRow(item.id, {
-          status: '进行中',
-          canEdit: false,
-          canDelete: false,
-        });
-        appendAudit(actor, '正式执行', `${item.name}（恢复）`);
-        return { success: true, data: patched };
-      }
       if (item.status !== '已通过') {
-        return { success: false, errorMessage: '须审批通过后才能正式执行' };
+        return { success: false, errorMessage: '须审批通过后才能正式运行' };
       }
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      /** 正式运行前校验开始节点的时间范围 */
+      const nodes = Array.isArray(item.nodes) && item.nodes.length
+        ? item.nodes
+        : resolveDesignNodes(item);
+      const windowCheck = validateStartWindow(nodes);
+      if (!windowCheck.ok) return { success: false, errorMessage: windowCheck.message };
+      const ts = localDateTime();
       const patched = patchActivityRow(item.id, {
         status: '进行中',
         executedAt: item.executedAt || ts,
         canEdit: false,
         canDelete: false,
       });
-      appendAudit(actor, '正式执行', item.name);
+      appendAudit(actor, '正式运行', item.name);
       return { success: true, data: patched };
     },
   },
   {
     method: 'POST',
-    path: '/api/crowd-marketing/activities/:id/pause',
-    handler: ({ pathParams }) => {
+    path: '/api/crowd-marketing/activities/:id/terminate',
+    handler: ({ pathParams, data }) => {
       const item = findActivityRow(pathParams.id);
       if (!item) return { success: false, errorMessage: '活动不存在' };
-      if (item.status !== '进行中') return { success: false, errorMessage: '仅进行中的活动可暂停' };
-      return {
-        success: true,
-        data: patchActivityRow(item.id, { status: '已暂停', canEdit: false, canDelete: false }),
-      };
+      if (item.status !== '进行中') {
+        return { success: false, errorMessage: '仅进行中的活动可终止运行' };
+      }
+      const actor = String((data as any)?.currentUser || 'demo');
+      const patched = patchActivityRow(item.id, {
+        status: '已结束',
+        canEdit: false,
+        canDelete: true,
+      });
+      appendAudit(actor, '终止运行', item.name);
+      return { success: true, data: patched };
     },
   },
   {
@@ -3617,7 +6975,7 @@ const routes: RouteDef[] = [
     handler: ({ pathParams }) => {
       const item = findActivityRow(pathParams.id);
       if (!item) return { success: false, errorMessage: '活动不存在' };
-      if (!['已通过', '进行中', '已暂停'].includes(item.status)) {
+      if (!['已通过', '进行中'].includes(item.status)) {
         return { success: true, data: item, changed: false };
       }
       return { success: true, data: patchActivityRow(item.id, { status: '草稿' }), changed: true };
@@ -3637,23 +6995,94 @@ const routes: RouteDef[] = [
             name: item.name,
             status: item.status,
             executed: false,
-            execStatus: '未执行',
+            execStatus: '未运行',
+          },
+        };
+      }
+      const profile = item.reportProfile || 'generic';
+      /** 全触达演示活动：一次运行覆盖 5 种触达，全部触达 + 5 个触达 Tab */
+      if (isAllReachDemo(item)) {
+        const startAt = item.executedAt || '2026-10-10 10:00:00';
+        return {
+          success: true,
+          data: {
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            executed: true,
+            execStatus: '运行完成',
+            startAt,
+            endAt: shiftDateTime(startAt, 52),
+            centers: item.centers,
+            reportProfile: 'multi-reach',
+            reportWindow: buildReportWindow('multi-reach', startAt),
+            summary: allReachDemoSummary(),
+            nodes: allReachDemoReportNodes(),
+            reachBuckets: allReachDemoBuckets(),
+          },
+        };
+      }
+      if (isMulti7Demo(item)) {
+        const startAt = item.executedAt || '2026-11-13 09:30:00';
+        return {
+          success: true,
+          data: {
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            executed: true,
+            execStatus: '运行完成',
+            startAt,
+            endAt: shiftDateTime(startAt, 66),
+            centers: item.centers,
+            reportProfile: 'multi-reach',
+            reportWindow: buildReportWindow('multi-reach', startAt),
+            summary: multi7DemoSummary(),
+            nodes: multi7DemoReportNodes(),
+            reachBuckets: multi7DemoBuckets(),
+          },
+        };
+      }
+      if (profile !== 'generic' && profile !== 'multi-reach') {
+        const stats = REPORT_PROFILE_SEEDS[item.id] || {
+          entered: 12840,
+          reachSuccess: 10211,
+          reachFail: 329,
+        };
+        const startAt = item.executedAt || '2026-07-20 10:00:00';
+        return {
+          success: true,
+          data: {
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            executed: true,
+            execStatus: '运行完成',
+            startAt,
+            endAt: shiftDateTime(startAt, 35),
+            centers: item.centers,
+            reportProfile: profile,
+            reportWindow: buildReportWindow(profile, startAt),
+            summary: profileReportSummary(
+              profile,
+              stats.entered,
+              stats.reachSuccess,
+              stats.reachFail,
+              item.id,
+            ),
+            nodes: singleReachReportNodes(
+              profile,
+              stats.entered,
+              stats.reachSuccess,
+              stats.reachFail,
+            ),
           },
         };
       }
       {
-        const summary = isSilentWake8(item)
-          ? silentWake8ReportSummary(9600)
-          : isFestivalCare4(item)
-            ? festivalCare4ReportSummary(12840)
-            : isBirthdayBlessing(item)
-              ? birthdayBlessingReportSummary(2800)
-              : fixedMonitorSummary({
-                  entered: 12840,
-                  triggerSuccess: 10211,
-                  triggerFail: 329,
-                  benefitIssued: 860,
-                });
+        const reportMetrics = activityReportMetrics(item);
+        const summary = reportMetrics.summary;
+        const genericStats = genericActivityStats(item.id || 'generic');
         const nodes = resolveReportNodes(
           item,
           isSilentWake8(item)
@@ -3663,12 +7092,13 @@ const routes: RouteDef[] = [
               : isBirthdayBlessing(item)
                 ? { entered: 2800 }
                 : {
-                    entered: 12840,
-                    reachSuccess: 10211,
-                    reachFail: 329,
-                    benefitIssued: 860,
+                    entered: genericStats.entered,
+                    reachSuccess: genericStats.reachSuccess,
+                    reachFail: genericStats.reachFail,
+                    benefitIssued: Math.floor(genericStats.reachSuccess * 0.08),
                   },
         );
+        const startAt = item.executedAt || '2026-07-20 10:00:00';
         return {
           success: true,
           data: {
@@ -3676,12 +7106,18 @@ const routes: RouteDef[] = [
             name: item.name,
             status: item.status,
             executed: true,
-            execStatus: item.status === '进行中' ? '执行中' : '执行完成',
-            startAt: '2026-07-20 10:00:00',
-            endAt: '2026-07-20 12:30:00',
+            execStatus: item.status === '进行中' ? '运行中' : '运行完成',
+            startAt,
+            endAt: shiftDateTime(startAt, 150),
+            /**
+             * 多触达混排活动（短信 + 发券）：全部触达 tab 展示各节点成功/失败合计 + 优惠券统计，
+             * 各触达 tab 按自身方式口径（短信 / 优惠券）；统计窗口统一为活动开始后 30 天。
+             */
+            reportProfile: isFestivalCare4(item) ? 'multi-reach' : 'generic',
+            reportWindow: buildReportWindow('generic', startAt),
             summary,
             nodes,
-            ...(isFestivalCare4(item) ? { reachBuckets: festivalCare4ReachBuckets(12840) } : {}),
+            ...(reportMetrics.reachBuckets ? { reachBuckets: reportMetrics.reachBuckets } : {}),
           },
         };
       }
@@ -3715,7 +7151,7 @@ const routes: RouteDef[] = [
       if (periodic === '否') list = list.filter((x) => !x.periodic);
       if (center) list = list.filter((x) => (x.centers || []).includes(String(center)));
       if (onlyMine === 'true') list = list.filter((x) => x.mine);
-      // 更新时间倒序；无更新时间用创建时间（与活动列表「执行/创建」口径一致）
+      // 更新时间倒序；无更新时间用创建时间（与活动列表「运行/创建」口径一致）
       list.sort((a, b) => {
         const ka = (a as any).updatedAt || a.createdAt || '';
         const kb = (b as any).updatedAt || b.createdAt || '';
@@ -3729,7 +7165,7 @@ const routes: RouteDef[] = [
     path: '/api/crowd-marketing/templates/local',
     handler: ({ data }) => {
       const body = (data || {}) as Record<string, any>;
-      const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const ts = localDateTime();
       const item = {
         id: `TPL${Date.now() % 100000}`,
         name: body.name || '未命名模板',
@@ -3741,12 +7177,31 @@ const routes: RouteDef[] = [
         updatedAt: ts,
         mine: true,
         periodic: !!body.periodic,
+        remark: body.remark || '',
         centers: Array.isArray(body.centers)
           ? body.centers.map(String)
           : seedCenters(localTemplates.length),
       };
       localTemplates = [item, ...localTemplates];
       return { success: true, data: item };
+    },
+  },
+  {
+    method: 'PUT',
+    path: '/api/crowd-marketing/templates/local/:id',
+    handler: ({ pathParams, data }) => {
+      const idx = localTemplates.findIndex((t) => t.id === pathParams.id);
+      if (idx < 0) return { success: false, errorMessage: '模板不存在' };
+      const body = (data || {}) as Record<string, any>;
+      const ts = localDateTime();
+      localTemplates[idx] = {
+        ...localTemplates[idx],
+        ...(body.name ? { name: body.name } : {}),
+        ...(body.catalog ? { catalog: body.catalog } : {}),
+        ...(body.remark !== undefined ? { remark: body.remark || '' } : {}),
+        updatedAt: ts,
+      };
+      return { success: true, data: localTemplates[idx] };
     },
   },
   {
@@ -3804,7 +7259,7 @@ const routes: RouteDef[] = [
         ...localTemplates[idx],
         nodes,
         edges,
-        updatedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        updatedAt: localDateTime(),
       };
       writeCanvasSnap(LS_TEMPLATE_CANVAS, String(pathParams.id), { nodes, edges });
       return { success: true, data: localTemplates[idx] };
@@ -3842,7 +7297,7 @@ const routes: RouteDef[] = [
     handler: ({ pathParams }) => {
       const item =
         activityExecRecords.find((r) => r.id === pathParams.id) || activityExecRecords[0];
-      const canShow = ['成功', '失败', '部分成功', '执行中'].includes(item.status);
+      const canShow = ['成功', '失败', '部分成功', '运行中'].includes(item.status);
       if (!canShow) {
         return {
           success: true,
@@ -3860,18 +7315,38 @@ const routes: RouteDef[] = [
       const entered = item.targetCount;
       const reachSuccess = item.reachSuccess;
       const reachFail = item.reachFail;
-      const summary = isSilentWake8(item)
-        ? silentWake8ReportSummary(entered)
-        : isFestivalCare4(item)
-          ? festivalCare4ReportSummary(entered)
-          : isBirthdayBlessing(item)
-            ? birthdayBlessingReportSummary(entered)
-          : fixedMonitorSummary({
-              entered,
-              triggerSuccess: reachSuccess,
-              triggerFail: reachFail,
-              benefitIssued: Math.floor(reachSuccess * 0.08),
-            });
+      /** 口径：活动配置的触达方式；中秋这类混排活动固定按多触达展示 */
+      const profile: ReportProfile =
+        item.reportProfile || (isFestivalCare4(item) ? 'multi-reach' : 'generic');
+      /** 只有券 / 积分 / 充值 / 短链短信这类单通道口径才有专属汇总 */
+      const channelProfile: ReportProfile | null =
+        profile === 'generic' || profile === 'multi-reach' ? null : profile;
+      /**
+       * latest（活动最近一次运行）直接复用活动运行结果的汇总，两页同数；
+       * previous（历史某次运行）按这条记录自身的人数算，不与最近一次混用。
+       */
+      const summary =
+        item.variant === 'latest'
+          ? activityReportMetrics({
+              id: item.activityId,
+              name: item.activityName,
+              reportProfile: item.reportProfile,
+            }).summary
+          : channelProfile
+            ? profileReportSummary(
+                channelProfile,
+                entered,
+                reachSuccess,
+                reachFail,
+                item.activityId || item.id,
+              )
+            : fixedMonitorSummary({
+                entered,
+                triggerSuccess: reachSuccess,
+                triggerFail: reachFail,
+                benefitIssued: Math.floor(reachSuccess * 0.08),
+                seed: item.activityId || item.id || 'run-record',
+              });
       return {
         success: true,
         data: {
@@ -3880,13 +7355,21 @@ const routes: RouteDef[] = [
           name: item.activityName,
           status: item.status,
           executed: true,
-          execStatus: item.status === '执行中' ? '执行中' : '执行完成',
+          execStatus: item.status === '运行中' ? '运行中' : '运行完成',
           startAt: item.startAt || '2026-07-20 10:00:00',
-          endAt: item.endAt || (item.status === '执行中' ? '' : '2026-07-20 12:30:00'),
+          endAt: item.endAt || (item.status === '运行中' ? '' : '2026-07-20 12:30:00'),
           centers: item.centers,
+          reportProfile: profile,
+          reportWindow: buildReportWindow(profile, item.startAt || '2026-07-20 10:00:00'),
           summary,
           nodes: resolveReportNodes(item, { entered }),
-          ...(isFestivalCare4(item) ? { reachBuckets: festivalCare4ReachBuckets(entered) } : {}),
+          ...(isFestivalCare4(item)
+            ? { reachBuckets: festivalCare4ReachBuckets(entered) }
+            : isAllReachDemo(item)
+              ? { reachBuckets: allReachDemoBuckets(entered) }
+              : isMulti7Demo(item)
+                ? { reachBuckets: multi7DemoBuckets(entered) }
+                : {}),
         },
       };
     },
@@ -3897,34 +7380,90 @@ const routes: RouteDef[] = [
     handler: ({ params }) => {
       const group = String(params.group || '');
       const tag = String(params.tag || '');
+      const secondary = secondaryTags.find((item) => item.group === group && item.tag === tag);
       const rule = tagRules.find((r) => r.targetTag.group === group && r.targetTag.tag === tag);
-      const count = rule?.lastRunCount || 128 + (group.length + tag.length) * 7;
-      const centers = rule?.centers?.length ? rule.centers : seedCenters(group.length);
-      const members = Array.from({ length: Math.min(count, 40) }, (_, i) => ({
-        id: `tm${i + 1}`,
-        oneId: mockOneId(i + 17),
-        name: ['张三', '李四', '王五', '赵六', '钱七', '孙八', '周九'][i % 7],
-        phoneMasked: `139****${String(2000 + i).slice(-4)}`,
-        phone: `1390000${String(2000 + i).slice(-4)}`,
-        centers: [centers[i % centers.length]],
-        taggedAt: `2026-0${(i % 6) + 1}-${String(10 + (i % 15)).padStart(2, '0')} 11:${String(
-          (i * 3) % 60,
-        ).padStart(2, '0')}:00`,
-      }));
+      const ruleMembers = rule
+        ? Object.entries(memberTagStore).flatMap(([memberId, instances]) => {
+            const instance = instances.find((item) => item.group === group && item.tag === tag);
+            if (!instance) return [];
+            const customer = customers.find((row) => row.id === memberId);
+            if (!customer) return [];
+            return [{
+              id: customer.id,
+              oneId: `OID20260812${String(Number(customer.id.replace(/\D/g, '')) || 1).padStart(4, '0')}`,
+              name: customer.name || '—',
+              phoneMasked: customer.phoneMasked,
+              phone: customer.phone,
+              centers: instance.centers?.length ? instance.centers : customer.centers || [],
+              taggedAt: instance.taggedAt || '',
+            }];
+          })
+        : [];
+      const count = secondary?.count ?? (rule ? ruleMembers.length : 128 + (group.length + tag.length) * 7);
+      /** 规则标签详情的平台取实际命中会员；二次打标延续活动记录平台口径 */
+      const centers = secondary?.centers?.length
+        ? secondary.centers
+        : rule
+          ? matchedMemberCenters(group, tag, ruleScopeCenters(rule))
+          : resolvePersonTagCenters(group, tag);
+      const names = ['张三', '李四', '王五', '赵六', '钱七', '孙八', '周九'];
+      const members: {
+        id: string;
+        oneId: string;
+        name: string;
+        phoneMasked: string;
+        phone: string;
+        centers: string[];
+        taggedAt: string;
+      }[] = rule ? ruleMembers : [];
+      if (!rule) {
+        /** 二次打标保持原有演示明细样式。 */
+        if (centers.length >= 2) {
+          members.push({
+            id: 'tm-multi-demo',
+            oneId: mockOneId(2010),
+            name: '演示双平台',
+            phoneMasked: '139****2010',
+            phone: '13900002010',
+            centers: [...centers],
+            taggedAt: '2026-07-18 10:20:00',
+          });
+        }
+        const rest = Math.min(count, 40) - members.length;
+        for (let i = 0; i < Math.max(rest, 0); i += 1) {
+          const phoneTail = String(2100 + i).slice(-4);
+          members.push({
+            id: `tm${i + 1}`,
+            oneId: mockOneId(i + 17),
+            name: names[i % names.length],
+            phoneMasked: `139****${phoneTail}`,
+            phone: `1390000${phoneTail}`,
+            centers: memberCentersSubset(i, centers),
+            taggedAt: `2026-0${(i % 6) + 1}-${String(10 + (i % 15)).padStart(2, '0')} 11:${String(
+              (i * 3) % 60,
+            ).padStart(2, '0')}:00`,
+          });
+        }
+      }
       return {
         success: true,
         data: {
           group,
           tag,
           count,
-          creator: rule?.creator || 'demo',
-          createdAt: rule?.createdAt || '2026-03-12 10:00:00',
-          updatedAt: rule?.updatedAt || rule?.lastRunAt || '2026-07-18 16:20:00',
+          creator: secondary?.creator || rule?.creator || 'demo',
+          createdAt: secondary?.createdAt || rule?.createdAt || '2026-03-12 10:00:00',
+          updatedAt:
+            secondary?.updatedAt || rule?.updatedAt || rule?.lastRunAt || '2026-07-18 16:20:00',
           centers,
-          ruleId: rule?.id,
-          description: rule?.description || undefined,
-          /** 有打标规则 → 规则打标；否则视为活动二次打标产生 */
-          source: rule ? '规则打标' : '活动二次打标',
+          ruleId: secondary ? undefined : rule?.id,
+          description: secondary?.description || rule?.description || undefined,
+          /** 二次打标来源必须带出活动名称 */
+          source: secondary
+            ? `${secondary.activityName}的二次打标`
+            : rule
+              ? '规则打标'
+              : '活动二次打标',
           members,
         },
       };

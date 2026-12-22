@@ -1,27 +1,27 @@
 /**
  * 短信签名 / 短信模板（可执行业务对象，localStorage 持久化）
- * 签名在「短信模板」页内 Tab 维护；画布仅消费已通过模板。
+ * 签名在「短信模板」页内 Tab 维护；模板必须测试通过后才可用于营销活动。
  */
 
 import { appendAudit, validateActivityApprover } from './systemAdminStore';
 
-/** 签名仍用人审（待审批/已驳回）；模板走电信机审（审核中/审核失败） */
+/** 签名走人工审批（草稿/待审批/已通过/已驳回）；模板走测试发送（测试中/已通过/已驳回） */
 export type SmsApproveStatus =
   | '草稿'
   | '待审批'
-  | '审核中'
+  | '测试中'
   | '已通过'
-  | '已驳回'
-  | '审核失败';
+  | '已驳回';
 
-const TPL_STATUSES: SmsApproveStatus[] = ['草稿', '审核中', '已通过', '审核失败'];
+const TPL_STATUSES: SmsApproveStatus[] = ['测试中', '已通过', '已驳回'];
 const SIG_STATUSES: SmsApproveStatus[] = ['草稿', '待审批', '已通过', '已驳回'];
 
 function normalizeTemplateStatus(raw?: string): SmsApproveStatus {
-  if (raw === '待审批') return '审核中';
-  if (raw === '已驳回') return '审核失败';
+  // 旧口径（草稿 / 审核中 / 待审批 / 审核失败）统一迁移到测试口径
+  if (raw === '已通过') return '已通过';
+  if (raw === '已驳回' || raw === '审核失败') return '已驳回';
   if (TPL_STATUSES.includes(raw as SmsApproveStatus)) return raw as SmsApproveStatus;
-  return '草稿';
+  return '测试中';
 }
 
 function normalizeSignatureStatus(raw?: string): SmsApproveStatus {
@@ -53,16 +53,48 @@ export type SmsTemplate = {
   signatureId: string;
   content: string;
   unsubscribeR: boolean;
+  /** 打开链接：开启后必须填写链接 + 渠道码，正文不允许再出现链接 */
+  linkEnabled?: boolean;
+  /** 短信内链接：展示在「拒收请回复 R」之前 */
+  linkUrl?: string;
+  /** 渠道码：标识短信入口来源，营销活动「发短信」节点只读带入 */
+  channelCode?: string;
+  /** 测试中 / 已通过 / 已驳回：只有「已通过」可在营销活动中使用 */
   status: SmsApproveStatus;
   creator: string;
-  approver?: string;
-  rejectReason?: string;
+  /** 测试手机号：新建与编辑时强制填写，模板内容会试发到该号码 */
+  testPhone?: string;
+  /** 测试结果：已通过为接收成功说明；已驳回为接口返回的错误信息（测试中为空） */
+  testResult?: string;
+  /** 测试完成时间（与 testResult 成对；测试中为空） */
+  testedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
 
+/**
+ * 测试结果文案（统一口径）：
+ * 已通过 → 测试手机号已收到短信、接口未返回错误信息；已驳回 → 接口返回的错误信息。
+ * 测试中尚无结论，返回空串由列表显示「—」。
+ */
+export function buildTemplateTestResult(status?: string, testResult?: string): string {
+  const text = String(testResult || '').trim();
+  if (status === '已通过') return text || '测试手机号已收到短信，接口未返回错误信息';
+  if (status === '已驳回') return text || '测试发送失败，请修改短信正文后重新测试';
+  return '';
+}
+
+/** 老缓存是「审核意见」口径：只保留驳回原因，通过类文案丢弃后按新口径回填 */
+function migrateLegacyTestResult(raw?: string): string {
+  const text = String(raw || '').trim();
+  if (!text || text.includes('审核通过')) return '';
+  return text.replace(/^(审核失败|电信机审未通过)[:：]\s*/, '').trim();
+}
+
 const SIG_KEY = 'dmp-sms-signatures-v2';
 const TPL_KEY = 'dmp-sms-templates-v2';
+/** 已删除的种子模板 id：避免「老缓存补齐种子」把删掉的模板又加回来 */
+const TPL_DELETED_KEY = 'dmp-sms-templates-deleted-v2';
 
 const UNSUBSCRIBE_SUFFIX = '拒收请回复 R';
 
@@ -104,7 +136,9 @@ const SEED_TEMPLATES: SmsTemplate[] = [
     unsubscribeR: true,
     status: '已通过',
     creator: 'demo',
-    approver: 'demo',
+    testPhone: '13800001111',
+    testResult: '测试手机号 138****1111 已收到短信，接口未返回错误信息',
+    testedAt: '2026-09-01 10:05:00',
     createdAt: '2026-09-01 10:05:00',
     updatedAt: '2026-09-01 10:05:00',
   },
@@ -117,7 +151,9 @@ const SEED_TEMPLATES: SmsTemplate[] = [
     unsubscribeR: true,
     status: '已通过',
     creator: 'demo',
-    approver: 'demo',
+    testPhone: '13800002222',
+    testResult: '测试手机号 138****2222 已收到短信，接口未返回错误信息',
+    testedAt: '2026-09-01 10:06:00',
     createdAt: '2026-09-01 10:06:00',
     updatedAt: '2026-09-01 10:06:00',
   },
@@ -131,30 +167,119 @@ const SEED_TEMPLATES: SmsTemplate[] = [
     unsubscribeR: true,
     status: '已通过',
     creator: 'demo',
-    approver: 'demo',
+    testPhone: '13800003333',
+    testResult: '测试手机号 138****3333 已收到短信，接口未返回错误信息',
+    testedAt: '2026-09-20 10:00:00',
     createdAt: '2026-09-20 10:00:00',
     updatedAt: '2026-09-20 10:00:00',
   },
   {
     id: 'D',
-    name: '机审失败示例',
+    name: '测试驳回示例',
     templateType: '营销类',
     signatureId: SIG_ID_WLH,
     content: '限时特惠！点击链接领取超值礼包，数量有限先到先得。',
     unsubscribeR: true,
-    status: '审核失败',
+    status: '已驳回',
     creator: 'demo',
-    rejectReason: '电信机审未通过：疑似诱导点击（演示）',
+    testPhone: '13800004444',
+    testResult: '状态报告 M2:0045：含未报备链接，通道拦截（err=链接拦截）',
+    testedAt: '2026-10-10 09:12:00',
     createdAt: '2026-10-10 09:00:00',
     updatedAt: '2026-10-10 09:12:00',
+  },
+  {
+    id: 'F',
+    name: '违禁词驳回示例',
+    templateType: '营销类',
+    signatureId: SIG_ID_WLH,
+    content: '全网最低价！国庆专享礼包免费领取，错过再等一年。',
+    unsubscribeR: true,
+    status: '已驳回',
+    creator: 'demo',
+    testPhone: '13800006666',
+    testResult: '状态报告 M2:0045：命中营销违禁词「全网最低」，通道拦截（err=违禁词拦截）',
+    testedAt: '2026-10-15 14:20:00',
+    createdAt: '2026-10-15 14:10:00',
+    updatedAt: '2026-10-15 14:20:00',
+  },
+  {
+    id: 'E',
+    name: '十一预热',
+    templateType: '营销类',
+    signatureId: SIG_ID_WLH,
+    content: '十一黄金周预热开启，景区联票提前订享早鸟价，打开小程序查看详情。',
+    unsubscribeR: true,
+    status: '测试中',
+    creator: 'demo',
+    testPhone: '13800005555',
+    createdAt: '2026-10-28 09:30:00',
+    updatedAt: '2026-10-28 09:30:00',
+  },
+  {
+    id: 'L',
+    name: '带链模板·已通过',
+    templateType: '营销类',
+    signatureId: SIG_ID_WLH,
+    content: '会员日专享礼遇已开启，打开链接查看你的专属权益，数量有限先到先得。',
+    unsubscribeR: true,
+    linkEnabled: true,
+    linkUrl: 'https://m.cqlyy.com/s/hy',
+    channelCode: 'HY-LINK01',
+    status: '已通过',
+    creator: 'demo',
+    testPhone: '13800007777',
+    testResult: '测试手机号 138****7777 已收到短信，接口未返回错误信息',
+    testedAt: '2026-10-20 15:20:00',
+    createdAt: '2026-10-20 15:20:00',
+    updatedAt: '2026-10-20 15:20:00',
+  },
+  {
+    id: 'M',
+    name: '带链模板·测试中',
+    templateType: '营销类',
+    signatureId: SIG_ID_WLH,
+    content: '秋季会员回馈已上线，打开链接领取你的专属福利，本周内有效。',
+    unsubscribeR: true,
+    linkEnabled: true,
+    linkUrl: 'https://m.cqlyy.com/s/autumn',
+    channelCode: 'AUTUMN01',
+    status: '测试中',
+    creator: 'demo',
+    testPhone: '13800008888',
+    createdAt: '2026-11-02 16:40:00',
+    updatedAt: '2026-11-02 16:40:00',
+  },
+  {
+    id: 'N',
+    name: '带链模板·已驳回',
+    templateType: '营销类',
+    signatureId: SIG_ID_WLH,
+    content: '会员日专享礼遇已开启，打开链接查看你的专属权益。',
+    unsubscribeR: true,
+    linkEnabled: true,
+    linkUrl: 'https://m.cqlyy.com/s/vip',
+    channelCode: 'VIP2026',
+    status: '已驳回',
+    creator: 'demo',
+    testPhone: '13800009999',
+    testResult: '状态报告 M2:0045：链接域名未在通道报备，通道拦截（err=链接拦截）',
+    testedAt: '2026-11-01 11:05:00',
+    createdAt: '2026-11-01 10:50:00',
+    updatedAt: '2026-11-01 11:05:00',
   },
 ];
 
 let sigMem: SmsSignature[] | null = null;
 let tplMem: SmsTemplate[] | null = null;
 
+/** 本机时间字符串（列表展示「创建时间 / 审核时间」用，避免 UTC 差 8 小时） */
 function nowStr() {
-  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+    d.getMinutes(),
+  )}:${p(d.getSeconds())}`;
 }
 
 function canUseStorage() {
@@ -179,6 +304,45 @@ function writeJson(key: string, value: unknown) {
   } catch {
     /* ignore */
   }
+}
+
+/** 模板变更事件：同页新建 / 测试出结果 / 编辑 / 删除后，订阅方（画布节点下拉）立即刷新 */
+const SMS_TPL_CHANGED_EVENT = 'dmp:sms-templates-changed';
+/** 跨标签页同步用的时间戳键：storage 事件只在其它标签页触发 */
+const TPL_UPDATED_KEY = 'dmp-sms-templates-updated-at';
+
+function broadcastTemplatesChanged() {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(TPL_UPDATED_KEY, String(Date.now()));
+  } catch {
+    /* ignore */
+  }
+  try {
+    window.dispatchEvent(new Event(SMS_TPL_CHANGED_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 订阅短信模板变更：本页写入与其它标签页写入都会回调。
+ * 其它标签页改动时先丢弃本页内存缓存（tplMem），保证随后读取到最新模板。
+ */
+export function subscribeSmsTemplateChanges(handler: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onLocal = () => handler();
+  const onStorage = (e: StorageEvent) => {
+    if (e.key && e.key !== TPL_KEY && e.key !== TPL_UPDATED_KEY) return;
+    tplMem = null;
+    handler();
+  };
+  window.addEventListener(SMS_TPL_CHANGED_EVENT, onLocal);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(SMS_TPL_CHANGED_EVENT, onLocal);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function getSmsSignatures(): SmsSignature[] {
@@ -211,7 +375,7 @@ export function getSmsSignatures(): SmsSignature[] {
           patched = true;
         }
       }
-      const next = sigMem.filter((s) => s.id !== 'SIG-WLY' && s.name !== '文旅惠');
+      const next = sigMem.filter((s) => s.id !== 'SIG-WLY' && s.name !== '文旅荟');
       if (next.length !== sigMem.length) {
         sigMem = next;
         patched = true;
@@ -232,28 +396,75 @@ export function getSmsTemplates(): SmsTemplate[] {
     const raw = readJson<any[]>(TPL_KEY, SEED_TEMPLATES.map((t) => ({ ...t })));
     tplMem = (Array.isArray(raw) ? raw : [])
       .filter((t) => t && typeof t === 'object' && t.id && t.name)
-      .map((t) => ({
-        id: String(t.id),
-        name: String(t.name || ''),
-        templateType: t.templateType === '通知类' ? '通知类' : '营销类',
-        signatureId: String(
-          t.signatureId === 'SIG-WLY' ? SIG_ID_WLH : t.signatureId || SIG_ID_WLH,
-        ),
-        content: String(t.content || ''),
-        unsubscribeR: !!t.unsubscribeR,
-        status: normalizeTemplateStatus(t.status),
-        creator: String(t.creator || 'demo'),
-        approver: t.approver ? String(t.approver) : undefined,
-        rejectReason: t.rejectReason ? String(t.rejectReason) : undefined,
-        createdAt: String(t.createdAt || nowStr()),
-        updatedAt: String(t.updatedAt || nowStr()),
-      }));
-    if (!tplMem.length) tplMem = SEED_TEMPLATES.map((t) => ({ ...t }));
+      .map((t) => {
+        const status = normalizeTemplateStatus(t.status);
+        // 老缓存没有测试结果/时间：按状态回填（已有结论才补，避免给测试中造出假时间）
+        const hasVerdict = status === '已通过' || status === '已驳回';
+        const testedAt = t.testedAt
+          ? String(t.testedAt)
+          : hasVerdict
+            ? String(t.updatedAt || t.createdAt || nowStr())
+            : undefined;
+        const legacyResult = migrateLegacyTestResult(t.testResult || t.auditOpinion || t.rejectReason);
+        const testResult = legacyResult || (hasVerdict ? buildTemplateTestResult(status) : undefined);
+        return {
+          id: String(t.id),
+          name: String(t.name || ''),
+          templateType: t.templateType === '通知类' ? '通知类' : '营销类',
+          signatureId: String(
+            t.signatureId === 'SIG-WLY' ? SIG_ID_WLH : t.signatureId || SIG_ID_WLH,
+          ),
+          content: String(t.content || ''),
+          unsubscribeR: !!t.unsubscribeR,
+          linkEnabled: !!t.linkEnabled,
+          linkUrl: t.linkUrl ? String(t.linkUrl) : undefined,
+          channelCode: t.channelCode ? String(t.channelCode) : undefined,
+          status,
+          creator: String(t.creator || 'demo'),
+          testPhone: t.testPhone ? String(t.testPhone) : undefined,
+          testResult,
+          testedAt,
+          createdAt: String(t.createdAt || nowStr()),
+          updatedAt: String(t.updatedAt || nowStr()),
+        };
+      });
+    const deletedSeeds = new Set(
+      (readJson<string[]>(TPL_DELETED_KEY, []) || []).map((x) => String(x)),
+    );
+    // 首次使用（无缓存、也没删过任何种子）才铺种子数据
+    if (!tplMem.length && !deletedSeeds.size) {
+      tplMem = SEED_TEMPLATES.map((t) => ({ ...t }));
+    }
     let patched = false;
-    // 老缓存补齐种子模板
+    // 老缓存补齐种子模板（跳过用户已删除的种子）
     for (const seed of SEED_TEMPLATES) {
-      if (!tplMem.some((t) => t.id === seed.id || t.name === seed.name)) {
+      if (deletedSeeds.has(seed.id)) continue;
+      const hit: SmsTemplate | undefined = tplMem.find(
+        (t) => t.id === seed.id || t.name === seed.name,
+      );
+      if (!hit) {
         tplMem = [...tplMem, { ...seed }];
+        patched = true;
+        continue;
+      }
+      // 老缓存补齐测试手机号；「机审失败示例」改名到测试口径；D 的旧驳回文案改成状态报告口径
+      const fillPhone = !hit.testPhone && seed.testPhone;
+      const rename = hit.id === 'D' && hit.name === '机审失败示例';
+      // 带链模板 L 改名到「带链模板·已通过」，与测试中/已驳回两条示例对齐
+      const renameLink = hit.id === 'L' && hit.name === '会员日带链模板';
+      const fixOldResult =
+        hit.id === 'D' && /高风险用语/.test(String(hit.testResult || ''));
+      if (fillPhone || rename || renameLink || fixOldResult) {
+        tplMem = tplMem.map((t): SmsTemplate =>
+          t.id === hit.id
+            ? {
+                ...t,
+                ...(fillPhone ? { testPhone: seed.testPhone } : {}),
+                ...(rename || renameLink ? { name: seed.name } : {}),
+                ...(fixOldResult ? { testResult: seed.testResult } : {}),
+              }
+            : t,
+        );
         patched = true;
       }
     }
@@ -274,6 +485,7 @@ export function getSmsTemplates(): SmsTemplate[] {
 export function saveSmsTemplates(list: SmsTemplate[]) {
   tplMem = Array.isArray(list) ? list : [];
   writeJson(TPL_KEY, tplMem);
+  broadcastTemplatesChanged();
 }
 
 export function findSmsSignature(id: string) {
@@ -292,18 +504,46 @@ export function getApprovedTemplates() {
   return getSmsTemplates().filter((t) => t.status === '已通过');
 }
 
-/** 拼发送预览全文 */
+/** 正文中的链接：https:// www. 或 域名.后缀 形式（链接只能通过「打开链接」填写） */
+const CONTENT_LINK_RE =
+  /(https?:\/\/|www\.)|((?:[a-z0-9-]+\.)+(?:com|cn|net|org|top|vip|cc|xyz|site|link|shop|club|ly)(?:[/:]|\b))/i;
+
+/** 正文是否含链接（正文不允许填链接，须走「打开链接」） */
+export function contentHasLink(text: string): boolean {
+  return CONTENT_LINK_RE.test(String(text || ''));
+}
+
+/** 链接格式：必须以 http(s):// 开头，不含空格 */
+export function isValidSmsLink(url: string): boolean {
+  return /^https?:\/\/[^\s]+$/i.test(String(url || '').trim());
+}
+
+/** 渠道码：4–20 位字母/数字/下划线/短横线，统一转大写 */
+export function normalizeChannelCode(code?: string): string {
+  return String(code || '')
+    .trim()
+    .toUpperCase();
+}
+
+export function isValidChannelCode(code: string): boolean {
+  return /^[A-Z0-9_-]{4,20}$/.test(normalizeChannelCode(code));
+}
+
+/** 拼发送预览全文（链接插在「拒收请回复 R」之前） */
 export function buildSmsPreviewText(
   content: string,
   signatureName: string,
   unsubscribeR: boolean,
+  linkUrl?: string,
 ): string {
   const body = String(content || '').trim();
   const sig = String(signatureName || '').trim();
   const head = sig ? `【${sig}】` : '';
+  const link = String(linkUrl || '').trim();
   let text = `${head}${body}`;
+  if (link) text = `${text} ${link}`;
   if (unsubscribeR && !text.includes(UNSUBSCRIBE_SUFFIX)) {
-    text = `${text}${UNSUBSCRIBE_SUFFIX}`;
+    text = link ? `${text} ${UNSUBSCRIBE_SUFFIX}` : `${text}${UNSUBSCRIBE_SUFFIX}`;
   }
   return text;
 }
@@ -322,7 +562,12 @@ export function isValidCnMobile(phone: string): boolean {
 
 export function previewForTemplate(tpl: SmsTemplate): string {
   const sig = findSmsSignature(tpl.signatureId);
-  return buildSmsPreviewText(tpl.content, sig?.name || '', tpl.unsubscribeR);
+  return buildSmsPreviewText(
+    tpl.content,
+    sig?.name || '',
+    tpl.unsubscribeR,
+    tpl.linkEnabled ? tpl.linkUrl : undefined,
+  );
 }
 
 /** 画布解析：按模板 id 取展示正文 */
@@ -375,27 +620,114 @@ function normalizeBody(data: any): Record<string, any> {
 }
 
 const SIG_EDITABLE: SmsApproveStatus[] = ['草稿', '已驳回'];
-const TPL_EDITABLE: SmsApproveStatus[] = ['草稿', '审核失败', '已驳回'];
+/** 仅「已驳回」可修改并重新测试（已通过只读；测试中等待结果） */
+const TPL_EDITABLE: SmsApproveStatus[] = ['已驳回'];
 
-/** Demo：模拟电信机审异步回写（约 2.5s 后通过） */
-function scheduleTelecomAutoReview(templateId: string) {
+/**
+ * 接口状态码（对齐《IT融合短信平台短信发送接口 v4.2.3》第 4 章「状态码示例」）：
+ * 200 请求成功；9001 接口参数错误；9005 模板签名验证失败；9006 余额不足；9100/9101 发送过快。
+ * 内容是否送达以状态报告（2.3）为准：status=DELIVRD 成功，其他为失败，err 为原因。
+ */
+export const SMS_API_CODES: Record<string, string> = {
+  '200': '请求成功',
+  '9999': '服务器内部错误',
+  '9001': '接口参数错误',
+  '9002': '请求头错误',
+  '9003': 'sign 验签失败',
+  '9004': '用户不是可用状态',
+  '9005': '模板签名验证失败',
+  '9006': '用户余额不足',
+  '9100': '请求发送过快',
+  '9101': '发送频率超过限制',
+  '9102': '请求超过有效期',
+};
+
+/** 文档 2.3.3 状态报告示例中的失败状态码（status 非 DELIVRD 即发送失败） */
+const REPORT_FAIL_STATUS = 'M2:0045';
+
+/** 文档未定义内容拦截规则：按运营商常见口径模拟「未报备链接 / 营销违禁词」两类拦截 */
+const SMS_RISK_WORDS = ['最优惠', '免费领取', '限时特惠', '秒杀', '中奖', '全网最低', '点击领取'];
+
+/**
+ * 模拟测试下发的内容校验，返回接口错误信息（空串 = 通过）：
+ * 前置校验失败返回 9001 等接口状态码；通道拦截按状态报告口径返回 M2:0045 + err 原因。
+ */
+export function checkSmsContent(
+  content: string,
+  opts: { templateType?: SmsTemplateType; unsubscribeR?: boolean; linkUrl?: string } = {},
+): string {
+  const text = String(content || '').trim();
+  if (!text) return `9001 ${SMS_API_CODES['9001']}：短信内容为空`;
+  // 文档 2.1.2：content 长度上限 800
+  if (text.length > 800) {
+    return `9001 ${SMS_API_CODES['9001']}：短信内容 ${text.length} 字，超过通道上限 800 字`;
+  }
+  if (opts.templateType === '营销类' && opts.unsubscribeR === false) {
+    return `9001 ${SMS_API_CODES['9001']}：营销类短信未带退订回复（拒收请回复 R）`;
+  }
+  // 链接必须走「打开链接」报备：正文内直接写链接、或未报备就引导点击，都按链接拦截处理
+  const declared = String(opts.linkUrl || '').trim();
+  if (/(https?:\/\/|www\.)/i.test(text)) {
+    return `状态报告 ${REPORT_FAIL_STATUS}：正文含未报备链接，通道拦截（err=链接拦截）`;
+  }
+  if (!declared && /(点击链接|点击领取)/i.test(text)) {
+    return `状态报告 ${REPORT_FAIL_STATUS}：含未报备链接，通道拦截（err=链接拦截）`;
+  }
+  const hit = SMS_RISK_WORDS.find((w) => text.includes(w));
+  if (hit) {
+    return `状态报告 ${REPORT_FAIL_STATUS}：命中营销违禁词「${hit}」，通道拦截（err=违禁词拦截）`;
+  }
+  return '';
+}
+
+function maskPhone(phone?: string): string {
+  const p = String(phone || '').trim();
+  if (!/^1[3-9]\d{9}$/.test(p)) return '测试手机号';
+  return `${p.slice(0, 3)}****${p.slice(-4)}`;
+}
+
+/** Demo：模拟向测试手机号试发并异步回写结果（约 2.2s） */
+function scheduleTemplateTest(templateId: string) {
   if (typeof window === 'undefined') return;
   window.setTimeout(() => {
     const list = getSmsTemplates();
     const idx = list.findIndex((t) => t.id === templateId);
     if (idx < 0) return;
     const cur = list[idx];
-    if (cur.status !== '审核中') return;
+    if (cur.status !== '测试中') return;
+    const at = nowStr();
+    const error = checkSmsContent(cur.content, {
+      templateType: cur.templateType,
+      unsubscribeR: cur.unsubscribeR,
+      linkUrl: cur.linkEnabled ? cur.linkUrl : undefined,
+    });
     const next: SmsTemplate = {
       ...cur,
-      status: '已通过',
-      rejectReason: undefined,
-      updatedAt: nowStr(),
+      status: error ? '已驳回' : '已通过',
+      testResult:
+        error ||
+        `状态报告 DELIVRD：测试手机号 ${maskPhone(cur.testPhone)} 已收到短信，接口返回 200 ${SMS_API_CODES['200']}`,
+      testedAt: at,
+      updatedAt: at,
     };
     const copy = [...list];
     copy[idx] = next;
     saveSmsTemplates(copy);
-  }, 2500);
+  }, 2200);
+}
+
+/** 模板名称全局唯一（同活动名口径）：忽略首尾空格与英文大小写；编辑时排除自身 */
+function findTemplateByName(name: string, excludeId?: string) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) return undefined;
+  return getSmsTemplates().find(
+    (t) => t.id !== excludeId && String(t.name || '').trim().toLowerCase() === key,
+  );
+}
+
+/** 名称重复时的统一提示文案 */
+export function templateNameTakenMessage(name: string) {
+  return `模板名称「${String(name || '').trim()}」已存在，请换一个名称`;
 }
 
 export const smsTemplateHandlers = {
@@ -649,22 +981,43 @@ export const smsTemplateHandlers = {
   createTemplate({ data }: Ctx) {
     const body = normalizeBody(data) as Partial<SmsTemplate> & {
       actor?: string;
-      submit?: boolean;
       templateName?: string;
     };
     const name = String(body.name || body.templateName || '').trim();
     const content = String(body.content || '').trim();
     const signatureId = String(body.signatureId || '').trim();
+    const testPhone = String(body.testPhone || '').trim();
     if (!name) return { success: false, errorMessage: '请填写模板名称' };
     if (name.length > 30) return { success: false, errorMessage: '模板名称不超过 30 字' };
+    if (findTemplateByName(name)) {
+      return { success: false, errorMessage: templateNameTakenMessage(name) };
+    }
     if (!content) return { success: false, errorMessage: '请填写短信正文' };
+    if (contentHasLink(content)) {
+      return { success: false, errorMessage: '短信正文不能包含链接，请打开「打开链接」开关单独填写' };
+    }
+    const linkEnabled = !!body.linkEnabled;
+    const linkUrl = linkEnabled ? String(body.linkUrl || '').trim() : undefined;
+    const channelCode = linkEnabled ? normalizeChannelCode(body.channelCode) : undefined;
+    if (linkEnabled) {
+      if (!linkUrl) return { success: false, errorMessage: '已打开链接，请填写链接' };
+      if (!isValidSmsLink(linkUrl)) {
+        return { success: false, errorMessage: '链接需以 http:// 或 https:// 开头，且不能含空格' };
+      }
+      if (!channelCode) return { success: false, errorMessage: '已打开链接，请填写渠道码' };
+      if (!isValidChannelCode(channelCode)) {
+        return { success: false, errorMessage: '渠道码为 4–20 位字母、数字、下划线或短横线' };
+      }
+    }
     if (!signatureId) return { success: false, errorMessage: '请选择短信签名' };
     const sig = findSmsSignature(signatureId);
     if (!sig || sig.status !== '已通过') {
       return { success: false, errorMessage: '请选择已通过的短信签名' };
     }
+    if (!isValidCnMobile(testPhone)) {
+      return { success: false, errorMessage: '请填写正确的 11 位测试手机号' };
+    }
     const actor = String(body.actor || body.creator || 'demo');
-    const submit = !!body.submit;
     const at = nowStr();
     const templateType: SmsTemplateType =
       body.templateType === '通知类' ? '通知类' : '营销类';
@@ -677,14 +1030,18 @@ export const smsTemplateHandlers = {
       signatureId,
       content,
       unsubscribeR,
-      status: submit ? '审核中' : '草稿',
+      linkEnabled,
+      linkUrl,
+      channelCode,
+      status: '测试中',
       creator: actor,
+      testPhone,
       createdAt: at,
       updatedAt: at,
     };
     saveSmsTemplates([row, ...getSmsTemplates()]);
-    if (submit) scheduleTelecomAutoReview(row.id);
-    appendAudit(actor, submit ? '提交短信模板电信审核' : '新建短信模板', row.name);
+    scheduleTemplateTest(row.id);
+    appendAudit(actor, '新建短信模板并提交测试', `${row.name}（${maskPhone(testPhone)}）`);
     return {
       success: true,
       data: { ...row, signatureName: sig.name, preview: previewForTemplate(row) },
@@ -707,8 +1064,36 @@ export const smsTemplateHandlers = {
     const name = String(body.name || body.templateName || cur.name).trim();
     const content = String(body.content ?? cur.content).trim();
     const signatureId = String(body.signatureId ?? cur.signatureId).trim();
+    const testPhone = String(body.testPhone ?? cur.testPhone ?? '').trim();
     if (!name) return { success: false, errorMessage: '请填写模板名称' };
+    if (name.length > 30) return { success: false, errorMessage: '模板名称不超过 30 字' };
+    if (findTemplateByName(name, cur.id)) {
+      return { success: false, errorMessage: templateNameTakenMessage(name) };
+    }
     if (!content) return { success: false, errorMessage: '请填写短信正文' };
+    if (contentHasLink(content)) {
+      return { success: false, errorMessage: '短信正文不能包含链接，请打开「打开链接」开关单独填写' };
+    }
+    const linkEnabled = body.linkEnabled === undefined ? !!cur.linkEnabled : !!body.linkEnabled;
+    const linkUrl = linkEnabled
+      ? String(body.linkUrl ?? cur.linkUrl ?? '').trim()
+      : undefined;
+    const channelCode = linkEnabled
+      ? normalizeChannelCode(body.channelCode ?? cur.channelCode)
+      : undefined;
+    if (linkEnabled) {
+      if (!linkUrl) return { success: false, errorMessage: '已打开链接，请填写链接' };
+      if (!isValidSmsLink(linkUrl)) {
+        return { success: false, errorMessage: '链接需以 http:// 或 https:// 开头，且不能含空格' };
+      }
+      if (!channelCode) return { success: false, errorMessage: '已打开链接，请填写渠道码' };
+      if (!isValidChannelCode(channelCode)) {
+        return { success: false, errorMessage: '渠道码为 4–20 位字母、数字、下划线或短横线' };
+      }
+    }
+    if (!isValidCnMobile(testPhone)) {
+      return { success: false, errorMessage: '请填写正确的 11 位测试手机号' };
+    }
     const sig = findSmsSignature(signatureId);
     if (!sig || sig.status !== '已通过') {
       return { success: false, errorMessage: '请选择已通过的短信签名' };
@@ -727,124 +1112,73 @@ export const smsTemplateHandlers = {
       templateType,
       unsubscribeR:
         body.unsubscribeR === undefined ? cur.unsubscribeR : !!body.unsubscribeR,
-      status: '草稿',
-      rejectReason: undefined,
+      linkEnabled,
+      linkUrl,
+      channelCode,
+      testPhone,
+      // 编辑后必须重新测试：回到测试中，等接口结果回写
+      status: '测试中',
+      testResult: undefined,
+      testedAt: undefined,
       updatedAt: nowStr(),
     };
     const copy = [...list];
     copy[idx] = next;
     saveSmsTemplates(copy);
-    appendAudit(body.actor || 'demo', '修改短信模板', next.name);
+    scheduleTemplateTest(next.id);
+    appendAudit(body.actor || 'demo', '修改短信模板并提交测试', `${next.name}（${maskPhone(testPhone)}）`);
     return {
       success: true,
       data: { ...next, signatureName: sig.name, preview: previewForTemplate(next) },
     };
   },
 
+  /** 任何状态都可删除（前端二次确认并提示被营销活动占用的情况） */
   deleteTemplate({ pathParams, data }: Ctx) {
     const id = pathParams?.id;
     const list = getSmsTemplates();
     const cur = list.find((t) => t.id === id);
     if (!cur) return { success: false, errorMessage: '模板不存在' };
-    if (!TPL_EDITABLE.includes(cur.status)) {
-      return { success: false, errorMessage: `当前状态「${cur.status}」不可删除` };
-    }
     saveSmsTemplates(list.filter((t) => t.id !== id));
+    // 删的是种子模板时记一笔，避免下次读取又被补回来
+    if (SEED_TEMPLATES.some((s) => s.id === cur.id)) {
+      const deleted = readJson<string[]>(TPL_DELETED_KEY, []) || [];
+      if (!deleted.includes(cur.id)) writeJson(TPL_DELETED_KEY, [...deleted, cur.id]);
+    }
     appendAudit(data?.actor || 'demo', '删除短信模板', cur.name);
     return { success: true };
   },
 
+  /** 重新测试（已驳回 / 测试中可再次发起）：清空结果回到测试中 */
   submitTemplate({ pathParams, data }: Ctx) {
     const body = normalizeBody(data);
     const list = getSmsTemplates();
     const idx = list.findIndex((t) => t.id === pathParams?.id);
     if (idx < 0) return { success: false, errorMessage: '模板不存在' };
     const cur = list[idx];
-    if (!TPL_EDITABLE.includes(cur.status)) {
-      return { success: false, errorMessage: `当前状态「${cur.status}」不可提交审核` };
+    if (cur.status === '已通过') {
+      return { success: false, errorMessage: '已通过测试的模板无需重新测试' };
     }
     const sig = findSmsSignature(cur.signatureId);
     if (!sig || sig.status !== '已通过') {
       return { success: false, errorMessage: '请先选择已通过的短信签名' };
     }
+    if (!isValidCnMobile(String(cur.testPhone || ''))) {
+      return { success: false, errorMessage: '请先填写测试手机号' };
+    }
     const actor = String(body.actor || cur.creator || 'demo');
-    const next = {
+    const next: SmsTemplate = {
       ...cur,
-      status: '审核中' as const,
-      rejectReason: undefined,
+      status: '测试中',
+      testResult: undefined,
+      testedAt: undefined,
       updatedAt: nowStr(),
     };
     const copy = [...list];
     copy[idx] = next;
     saveSmsTemplates(copy);
-    scheduleTelecomAutoReview(next.id);
-    appendAudit(actor, '提交短信模板电信审核', next.name);
-    return { success: true, data: next };
-  },
-
-  /** 模板已改为电信机审，人工通过仅作兼容保留 */
-  approveTemplate({ pathParams, data }: Ctx) {
-    const body = normalizeBody(data);
-    const currentUser = String(body.currentUser || body.actor || 'demo');
-    const list = getSmsTemplates();
-    const idx = list.findIndex((t) => t.id === pathParams?.id);
-    if (idx < 0) return { success: false, errorMessage: '模板不存在' };
-    const cur = list[idx];
-    if (cur.status !== '审核中' && cur.status !== '待审批') {
-      return { success: false, errorMessage: '仅审核中可通过' };
-    }
-    const next = {
-      ...cur,
-      status: '已通过' as const,
-      rejectReason: undefined,
-      updatedAt: nowStr(),
-    };
-    const copy = [...list];
-    copy[idx] = next;
-    saveSmsTemplates(copy);
-    appendAudit(currentUser, '短信模板审核通过', next.name);
-    return { success: true, data: next };
-  },
-
-  rejectTemplate({ pathParams, data }: Ctx) {
-    const body = normalizeBody(data);
-    const currentUser = String(body.currentUser || body.actor || 'demo');
-    const list = getSmsTemplates();
-    const idx = list.findIndex((t) => t.id === pathParams?.id);
-    if (idx < 0) return { success: false, errorMessage: '模板不存在' };
-    const cur = list[idx];
-    if (cur.status !== '审核中' && cur.status !== '待审批') {
-      return { success: false, errorMessage: '仅审核中可标记失败' };
-    }
-    const next = {
-      ...cur,
-      status: '审核失败' as const,
-      rejectReason: String(body.rejectReason || '').trim() || '电信机审未通过',
-      updatedAt: nowStr(),
-    };
-    const copy = [...list];
-    copy[idx] = next;
-    saveSmsTemplates(copy);
-    appendAudit(currentUser, '短信模板审核失败', next.name);
-    return { success: true, data: next };
-  },
-
-  withdrawTemplate({ pathParams, data }: Ctx) {
-    const body = normalizeBody(data);
-    const list = getSmsTemplates();
-    const idx = list.findIndex((t) => t.id === pathParams?.id);
-    if (idx < 0) return { success: false, errorMessage: '模板不存在' };
-    const cur = list[idx];
-    if (cur.status !== '审核中' && cur.status !== '待审批') {
-      return { success: false, errorMessage: '仅审核中可撤回' };
-    }
-    const actor = String(body.actor || 'demo');
-    if (cur.creator !== actor) return { success: false, errorMessage: '仅创建人可撤回' };
-    const next = { ...cur, status: '草稿' as const, updatedAt: nowStr() };
-    const copy = [...list];
-    copy[idx] = next;
-    saveSmsTemplates(copy);
-    appendAudit(actor, '撤回短信模板审核', next.name);
+    scheduleTemplateTest(next.id);
+    appendAudit(actor, '短信模板重新测试', `${next.name}（${maskPhone(next.testPhone)}）`);
     return { success: true, data: next };
   },
 
@@ -859,13 +1193,15 @@ export const smsTemplateHandlers = {
     if (!content) {
       return { success: false, errorMessage: '请先填写短信正文' };
     }
+    const error = checkSmsContent(content);
+    if (error) return { success: false, errorMessage: error };
     const billing = calcSmsBilling(content.length);
     const actor = String(body.actor || 'demo');
     const tplName = String(body.templateName || '').trim();
     appendAudit(
       actor,
       '短信模板测试发送',
-      `${tplName ? `「${tplName}」` : ''}→ ${phone}（${billing.chars} 字 / ${billing.segments} 条）`,
+      `${tplName ? `「${tplName}」` : ''}→ ${maskPhone(phone)}（${billing.chars} 字 / ${billing.segments} 条）`,
     );
     return {
       success: true,

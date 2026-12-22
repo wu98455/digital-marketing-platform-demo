@@ -67,7 +67,6 @@
 
   .sales-grid-2 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-width: 560px;
   }
 
   @media (max-width: 1200px) {
@@ -105,7 +104,8 @@
   .asset-trend-tooltip {
     position: absolute;
     z-index: 2;
-    min-width: 148px;
+    min-width: 180px;
+    max-width: 260px;
     padding: 8px 10px;
     border-radius: 6px;
     background: rgba(255, 255, 255, 0.96);
@@ -139,6 +139,47 @@
     background: #1677ff;
   }
 
+  .asset-trend-tooltip .dot.is-event {
+    background: #722ed1;
+  }
+
+  .asset-trend-tooltip-events {
+    margin-top: 4px;
+  }
+
+  .asset-trend-tooltip-events .event-row {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  .asset-trend-tooltip-events .event-name {
+    max-width: 148px;
+    margin-right: 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .asset-trend-tooltip-events b {
+    font-weight: 600;
+    color: #722ed1;
+  }
+
+  .asset-trend-tooltip-events .event-more,
+  .asset-trend-tooltip-events .event-total,
+  .asset-trend-tooltip-events .event-hint {
+    margin-top: 2px;
+    font-size: 11px;
+    color: rgba(0, 0, 0, 0.45);
+  }
+
+  .asset-trend-tooltip-events .event-total {
+    padding-top: 3px;
+    border-top: 1px dashed var(--analytics-border);
+  }
+
+
   .asset-trend-legend {
     display: flex;
     flex-wrap: wrap;
@@ -168,6 +209,35 @@
 
   .legend-line.is-visit {
     background: #1677ff;
+  }
+
+  .legend-event-mark {
+    display: inline-block;
+    width: 16px;
+    height: 14px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, rgba(250, 140, 22, 0.32), rgba(250, 140, 22, 0.06));
+    border-top: 2px solid #fa8c16;
+    position: relative;
+  }
+
+  /** 营销活动覆盖人数：面积色块（右轴） */
+  .legend-area.is-event {
+    display: inline-block;
+    width: 16px;
+    height: 14px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, rgba(114, 46, 209, 0.3), rgba(114, 46, 209, 0.05));
+    border-top: 2px solid #722ed1;
+  }
+
+  .asset-trend-tooltip .axis-hint {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(114, 46, 209, 0.1);
+    color: #722ed1;
+    font-size: 11px;
   }
 
   .sales-metric {
@@ -296,7 +366,7 @@
 
   .channel-usage-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
     gap: 12px;
     flex: 1;
     align-content: stretch;
@@ -307,7 +377,7 @@
     flex-direction: column;
     justify-content: space-between;
     min-height: var(--analytics-tile-min-h);
-    padding: 14px 16px;
+    padding: 14px 12px;
     border: 1px solid var(--analytics-border);
     border-radius: 6px;
     background: #fff;
@@ -330,11 +400,12 @@
 
   .channel-panel-value {
     margin-top: 12px;
-    font-size: 28px;
+    font-size: 22px;
+    line-height: 30px;
     font-weight: 600;
-    line-height: 36px;
     color: var(--analytics-title);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .channel-panel-meta {
@@ -385,8 +456,7 @@
       grid-column: 1 / -1;
     }
 
-    .entry-grid,
-    .channel-usage-grid {
+    .entry-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 

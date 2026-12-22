@@ -9,7 +9,7 @@ type Props = {
 };
 
 /**
- * 详情「标签」Tab：左侧分组、右侧当前分组下的标签（对齐平台会员详情）
+ * 详情「标签」Tab：左侧分组、右侧当前分组下的标签（对齐会员资产详情）
  */
 const EntityTagPanel: React.FC<Props> = ({ catalog, tags, onEdit }) => {
   const groups = useMemo(() => {
@@ -69,7 +69,7 @@ const EntityTagPanel: React.FC<Props> = ({ catalog, tags, onEdit }) => {
           extra={onEdit ? <a onClick={onEdit}>编辑标签</a> : null}
         >
           {active?.tags?.length ? (
-            <TagChips tags={active.tags} catalog={catalog} maxVisible={99} showLastBy />
+            <TagChips tags={active.tags} catalog={catalog} maxVisible={99} showLastBy distinguishPreset />
           ) : (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无标签" />
           )}

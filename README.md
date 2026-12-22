@@ -33,21 +33,21 @@ digital-marketing/                 ← Cursor 打开的仓库根
 └── doc/                           # 本地：需求 / 打标分析 / xlsx 等（不进 Git）
 ```
 
-| 放哪里 | 举例 | Git |
-|--------|------|-----|
-| `web/` | 页面、路由、Mock、配置、`package.json` | **进**（不含 `node_modules` / `dist` / `.umi*`） |
-| 根目录固定文件 | `README.md`、`项目对照表.md`、`.github` | **进** |
-| 根目录本地夹 | `doc/`（及你自建的分类夹） | **不进** |
+| 放哪里     | 举例                               | Git                                         |
+| ------- | -------------------------------- | ------------------------------------------- |
+| `web/`  | 页面、路由、Mock、配置、`package.json`     | **进**（不含 `node_modules` / `dist` / `.umi*`） |
+| 根目录固定文件 | `README.md`、`项目对照表.md`、`.github` | **进**                                       |
+| 根目录本地夹  | `doc/`（及你自建的分类夹）                 | **不进**                                      |
 
 做项目产生新材料时：放根目录本地夹；**禁止**把需求 / 用例 / 表格堆进 `web/src`。
 
 `.gitignore` 采用「根下默认全忽略 + 白名单」。
 
-| 项 | 路径 |
-|----|------|
-| 本仓库 | `D:\dev\projects\digital-marketing` |
-| 交付工程 | `...\digital-marketing\web` |
-| Demo | https://wu98455.github.io/digital-marketing-platform-demo/ |
+| 项    | 路径                                                           |
+| ---- | ------------------------------------------------------------ |
+| 本仓库  | `D:\dev\projects\digital-marketing`                          |
+| 交付工程 | `...\digital-marketing\web`                                  |
+| Demo | <https://wu98455.github.io/digital-marketing-platform-demo/> |
 
 ---
 
@@ -59,7 +59,7 @@ pnpm install
 pnpm start
 ```
 
-http://localhost:8000  
+<http://localhost:8000>
 
 局域网访问：
 
@@ -80,13 +80,13 @@ Windows 上偶发 `esbuild` rename `EPERM`：保持**英文路径**、**单进�
 
 ## 改业务入口（`web/`）
 
-| 改什么 | 路径 |
-|--------|------|
-| 菜单 / 路由 | `web/config/routes.ts` |
-| 布局默认 | `web/config/defaultSettings.ts` |
-| Umi 主配置 | `web/config/config.ts` |
-| 页面 | `web/src/pages/` |
-| Mock | `web/mock/` |
+| 改什么     | 路径                              |
+| ------- | ------------------------------- |
+| 菜单 / 路由 | `web/config/routes.ts`          |
+| 布局默认    | `web/config/defaultSettings.ts` |
+| Umi 主配置 | `web/config/config.ts`          |
+| 页面      | `web/src/pages/`                |
+| Mock    | `web/mock/`                     |
 
 列表参考既有 ProTable 页；表单用 ProForm。组件文档：[Ant Design](https://ant.design/components/overview-cn/)、[ProTable](https://procomponents.ant.design/components/table)。
 
@@ -114,8 +114,8 @@ pnpm run build:pages
 
 ## 换机 / 给后人
 
-1. 打开本仓库根 → 读本文 + [项目对照表.md](./项目对照表.md)。  
-2. 只在 `web/` 里 `pnpm install` / `pnpm start`。  
+1. 打开本仓库根 → 读本文 + [项目对照表.md](./项目对照表.md)。
+2. 只在 `web/` 里 `pnpm install` / `pnpm start`。
 3. 业务在 `web/config`、`web/src`、`web/mock`。
 
 ---

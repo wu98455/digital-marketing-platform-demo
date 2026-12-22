@@ -8,6 +8,7 @@ import {
   TagChips,
   TagLibraryDrawer,
   TagPickerModal,
+  listAllTags,
   parseFlatTags,
   remapTagInOverrides,
   removeTagFromOverrides,
@@ -34,6 +35,7 @@ type ProductItem = {
   category: string;
   supplier: string;
   classify?: string;
+  price?: string;
   stockInAt?: string;
   tagValues: string;
   centers?: string[];
@@ -67,7 +69,6 @@ const ProductTaggingPage: React.FC = () => {
   const { centers: allowedCenters } = useAllowedCenters();
   const actionRef = useRef<ActionType | null>(null);
   const [pageInfo, setPageInfo] = useState({ current: 1, pageSize: 10 });
-  const [selectedRows, setSelectedRows] = useState<ProductItem[]>([]);
   const [tagOverrides, setTagOverrides] = useState<Record<string, TagItem[]>>({});
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -106,6 +107,14 @@ const ProductTaggingPage: React.FC = () => {
     return ensureSeedTagLog('product', row.id, seed, 'demo', '2026-07-12 10:00:00');
   };
 
+  /**
+   * 列表「标签」列：完整标签（最近打标在前，预置标签补齐）。
+   * 可视 2 个，其余由 TagChips 汇总成「+N」（仅计数，不提供悬停/点击）。
+   * 打标弹窗仍只操作自定义标签。
+   */
+  const getAllTags = (row: ProductItem): TagItem[] =>
+    listAllTags('product', row.id, getTags(row));
+
   const countUsage = (item: TagItem) => {
     const key = tagKey(item);
     let n = 0;
@@ -122,6 +131,33 @@ const ProductTaggingPage: React.FC = () => {
     setPickerMode(mode);
     setPickerValue(mode === 'replace' ? getTags(rows[0]) : []);
     setPickerOpen(true);
+  };
+
+  /** 统一落库：单条/选中批量/按规则批量共用（append 合并不去原有标签） */
+  const applyTagsToRows = (
+    rows: ProductItem[],
+    tags: TagItem[],
+    mode: 'replace' | 'append',
+  ) => {
+    if (!rows.length) return;
+    setTagOverrides((prev) => {
+      const copy = { ...prev };
+      rows.forEach((row) => {
+        const before = getTags(row);
+        const merged =
+          mode === 'append'
+            ? (() => {
+                const map = new Map<string, TagItem>();
+                before.forEach((t) => map.set(tagKey(t), t));
+                tags.forEach((t) => map.set(tagKey(t), t));
+                return Array.from(map.values());
+              })()
+            : tags;
+        copy[row.id] = saveEntityTags('product', row.id, before, merged, username);
+      });
+      return copy;
+    });
+    actionRef.current?.reload();
   };
 
   const columns: ProColumns<ProductItem>[] = [
@@ -254,19 +290,20 @@ const ProductTaggingPage: React.FC = () => {
         下架: { text: '下架', status: 'Default' },
       },
     },
-    { title: '类别', dataIndex: 'category', search: false, width: 100 },
+    { title: '类别', dataIndex: 'category', search: false, width: 100, ellipsis: true },
     { title: '供应商', dataIndex: 'supplier', search: false, ellipsis: true, width: 140 },
     {
       title: '标签',
       dataIndex: 'tagValues',
       search: false,
-      width: 140,
+      width: 220,
       render: (_, row) => (
         <TagChips
-          tags={getTags(row)}
+          tags={getAllTags(row)}
           catalog={catalog}
-          emptyText="点击打标"
-          onClick={() => openTagPicker([row], 'replace')}
+          maxVisible={2}
+          maxWidth={false}
+          emptyText="暂无标签"
         />
       ),
     },
@@ -274,10 +311,10 @@ const ProductTaggingPage: React.FC = () => {
       title: '操作',
       valueType: 'option',
       search: false,
-      width: 100,
+      width: 120,
       render: (_, row) => [
         <a key="tag" onClick={() => openTagPicker([row], 'replace')}>
-          打标
+          手动打标
         </a>,
         <a key="view" onClick={() => history.push(`/tag-center/product/view/${row.id}`)}>
           详情
@@ -291,8 +328,8 @@ const ProductTaggingPage: React.FC = () => {
       <ProTable<ProductItem>
         headerTitle={
           <PageLogicTitle
-            title="商品数据 · 打标"
-            tip="商品标签可在本页直接手动打标。"
+            title="商品标签 · 打标"
+            tip="「按规则打标」整页两步：先设规则再对命中商品统一打标（规则仅本次生效，不保存）；单个商品可在操作列「手动打标」，或在商品详情页打标。"
             moduleId="tag-product"
           />
         }
@@ -308,18 +345,13 @@ const ProductTaggingPage: React.FC = () => {
           onChange: (current: number, pageSize: number) =>
             setPageInfo({ current, pageSize: pageSize || pageInfo.pageSize }),
         } as any}
-        rowSelection={{ onChange: (_, rows) => setSelectedRows(rows) }}
+        rowSelection={false}
         toolBarRender={() => [
           <Button key="lib" onClick={() => setLibraryOpen(true)}>
             管理标签库
           </Button>,
-          <Button
-            key="batchTag"
-            type="primary"
-            disabled={!selectedRows.length}
-            onClick={() => openTagPicker(selectedRows, 'append')}
-          >
-            批量打标{selectedRows.length ? `（${selectedRows.length}）` : ''}
+          <Button key="batchRule" type="primary" onClick={() => history.push('/tag-center/product/batch')}>
+            按规则打标
           </Button>,
         ]}
         request={async (params) => {
@@ -415,32 +447,15 @@ const ProductTaggingPage: React.FC = () => {
         onOpenChange={setPickerOpen}
         title={
           pickerRows.length > 1
-            ? `批量打标 · ${pickerRows.length} 个商品`
-            : `打标签 · ${pickerRows[0]?.name || ''}`
+            ? `手动打标 · ${pickerRows.length} 个商品`
+            : `手动打标 · ${pickerRows[0]?.name || ''}`
         }
         catalog={catalog}
         mode={pickerMode}
         value={pickerValue}
         onSave={(next) => {
           if (!pickerRows.length) return;
-          setTagOverrides((prev) => {
-            const copy = { ...prev };
-            pickerRows.forEach((row) => {
-              const before = getTags(row);
-              const merged =
-                pickerMode === 'append'
-                  ? (() => {
-                      const map = new Map<string, TagItem>();
-                      before.forEach((t) => map.set(tagKey(t), t));
-                      next.forEach((t) => map.set(tagKey(t), t));
-                      return Array.from(map.values());
-                    })()
-                  : next;
-              copy[row.id] = saveEntityTags('product', row.id, before, merged, username);
-            });
-            return copy;
-          });
-          actionRef.current?.reload();
+          applyTagsToRows(pickerRows, next, pickerMode);
         }}
       />
     </PageContainer>

@@ -18,7 +18,7 @@ export const TAG_LIBRARY_TABS: {
   kind: CatalogKind;
 }[] = [
   { key: 'person', label: '人群标签', kind: 'customer' },
-  { key: 'product', label: '商品数据', kind: 'product' },
+  { key: 'product', label: '商品标签', kind: 'product' },
   { key: 'campaign', label: '专题活动', kind: 'campaign' },
 ];
 

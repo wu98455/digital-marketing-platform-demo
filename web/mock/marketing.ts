@@ -1,5 +1,12 @@
 import type { Request, Response } from 'express';
-import { appendAudit, validateActivityApprover } from '../src/utils/systemAdminStore';
+import { isPeriodicStartNode } from '../src/utils/activityPeriodic';
+import { buildCopyActivityName, copyCanvasEdges, copyCanvasNodes } from '../src/utils/activityCopy';
+import { validateStartWindow } from '../src/utils/activityStartWindow';
+import {
+  appendAudit,
+  getApproverOptionsForCreator,
+  validateActivityApprover,
+} from '../src/utils/systemAdminStore';
 import { resolveSmsLibraryEntry } from '../src/utils/smsTemplateStore';
 
 function pageSlice<T>(list: T[], current = 1, pageSize = 10) {
@@ -15,8 +22,27 @@ function pageSlice<T>(list: T[], current = 1, pageSize = 10) {
   };
 }
 
-const ACTIVITY_STATUSES = ['草稿', '待审批', '已通过', '进行中', '已暂停', '已结束', '已驳回'] as const;
+const ACTIVITY_STATUSES = ['草稿', '待审批', '已通过', '进行中', '已结束', '已驳回'] as const;
 const APPROVER_POOL = ['demo', 'WangSiyi', 'JiangYajuan'];
+
+type DesignNode = {
+  id: string;
+  name: string;
+  type: string;
+  config?: string;
+  meta?: Record<string, any>;
+  x?: number;
+  y?: number;
+};
+
+type DesignEdge = {
+  id: string;
+  source: string;
+  target: string;
+  sourceSide?: string;
+  targetSide?: string;
+  label?: string;
+};
 
 type ActivityRow = {
   id: string;
@@ -27,14 +53,16 @@ type ActivityRow = {
   createdAt: string;
   /** 正式执行时间；未执行则为空 */
   executedAt?: string;
+  /** 周期活动：取开始节点执行方式（见 src/utils/activityPeriodic.ts）；列表以节点实时派生为准 */
   periodic: boolean;
   mine: boolean;
   approver: string;
   canEdit: boolean;
   canDelete: boolean;
   pinned: boolean;
-  nodes?: { id: string; name: string; type: string; config?: string; x?: number; y?: number }[];
-  edges?: { id: string; source: string; target: string; sourceSide?: string; targetSide?: string }[];
+  centers?: string[];
+  nodes?: DesignNode[];
+  edges?: DesignEdge[];
   templateId?: string;
 };
 
@@ -63,9 +91,9 @@ function isBirthdayBlessing(item?: { id?: string; name?: string } | null) {
 }
 
 const FESTIVAL_SMS_A =
-  '【文旅惠】中秋快乐！团圆月饼礼盒限时满减，精选中秋伴手礼打开小程序立即选购。拒收请回复 R';
+  '【文旅荟】中秋快乐！团圆月饼礼盒限时满减，精选中秋伴手礼打开小程序立即选购。拒收请回复 R';
 const FESTIVAL_SMS_B =
-  '【文旅惠】中秋佳节至，会员专享月饼券已到账，到店/小程序核销享优惠。详情见活动页。拒收请回复 R';
+  '【文旅荟】中秋佳节至，会员专享月饼券已到账，到店/小程序核销享优惠。详情见活动页。拒收请回复 R';
 
 function festivalCare4DesignNodes() {
   const rowA = 40;
@@ -123,21 +151,12 @@ function festivalCare4DesignNodes() {
       y: rowA,
     },
     {
-      id: 'n5va',
-      name: '是否访问',
-      type: '判断',
-      config: '是否访问（浏览、活动访问）',
-      meta: { visitBehaviorActions: '浏览,活动访问' },
-      x: 1000,
-      y: rowA,
-    },
-    {
       id: 'n6a',
       name: '是否购买',
       type: '判断',
       config: '已购买 / 未购买',
       meta: { purchaseScope: 'any' },
-      x: 1180,
+      x: 1000,
       y: rowA,
     },
     {
@@ -146,10 +165,10 @@ function festivalCare4DesignNodes() {
       type: '触达',
       config: '发券·中秋满减券 ×1',
       meta: { couponName: '中秋满减券', couponCount: '1' },
-      x: 1360,
+      x: 1180,
       y: rowA,
     },
-    { id: 'n8a', name: '结束', type: '结束', config: '完成', x: 1360, y: rowA + 160 },
+    { id: 'n8a', name: '结束', type: '结束', config: '完成', x: 1180, y: rowA + 160 },
     {
       id: 'n3b',
       name: '随机抽取',
@@ -182,21 +201,12 @@ function festivalCare4DesignNodes() {
       y: rowB,
     },
     {
-      id: 'n5vb',
-      name: '是否访问',
-      type: '判断',
-      config: '是否访问（浏览、活动访问）',
-      meta: { visitBehaviorActions: '浏览,活动访问' },
-      x: 1000,
-      y: rowB,
-    },
-    {
       id: 'n6b',
       name: '是否购买',
       type: '判断',
       config: '已购买 / 未购买',
       meta: { purchaseScope: 'any' },
-      x: 1180,
+      x: 1000,
       y: rowB,
     },
     {
@@ -205,10 +215,10 @@ function festivalCare4DesignNodes() {
       type: '触达',
       config: '发券·中秋满减券 ×1',
       meta: { couponName: '中秋满减券', couponCount: '1' },
-      x: 1360,
+      x: 1180,
       y: rowB,
     },
-    { id: 'n8b', name: '结束', type: '结束', config: '完成', x: 1360, y: rowB + 160 },
+    { id: 'n8b', name: '结束', type: '结束', config: '完成', x: 1180, y: rowB + 160 },
   ];
 }
 
@@ -231,15 +241,13 @@ function festivalCare4DesignEdges() {
     link('n2', 'n3b', { sourceSide: 'right', targetSide: 'left' }),
     link('n3a', 'n4a'),
     link('n4a', 'n5a'),
-    link('n5a', 'n5va'),
-    link('n5va', 'n6a'),
+    link('n5a', 'n6a'),
     link('n6a', 'n7a', { label: '未购买' }),
     link('n6a', 'n8a', { label: '已购买', sourceSide: 'bottom', targetSide: 'top' }),
     link('n7a', 'n8a', { sourceSide: 'bottom', targetSide: 'top' }),
     link('n3b', 'n4b'),
     link('n4b', 'n5b'),
-    link('n5b', 'n5vb'),
-    link('n5vb', 'n6b'),
+    link('n5b', 'n6b'),
     link('n6b', 'n7b', { label: '未购买' }),
     link('n6b', 'n8b', { label: '已购买', sourceSide: 'bottom', targetSide: 'top' }),
     link('n7b', 'n8b', { sourceSide: 'bottom', targetSide: 'top' }),
@@ -260,7 +268,7 @@ function birthdayBlessingDesignNodes() {
   const sms = resolveSmsLibraryEntry('C');
   const smsContent =
     sms?.content ||
-    '【文旅惠】生日快乐！专属生日礼遇已到账，酒店连住立减券限本月使用，详情见小程序「我的卡券」。拒收请回复 R';
+    '【文旅荟】生日快乐！专属生日礼遇已到账，酒店连住立减券限本月使用，详情见小程序「我的卡券」。拒收请回复 R';
   return [
     {
       id: 'n1',
@@ -324,11 +332,103 @@ function birthdayBlessingDesignEdges() {
   ];
 }
 
+function isApprovalMatrixActivity(item?: { id?: string; name?: string } | null) {
+  if (!item) return false;
+  return (
+    item.id?.startsWith('ACT_MATRIX_') || item.name?.startsWith('审批矩阵-')
+  );
+}
+
+/** 与活动触达批次口径一致的本地稳定 ID 生成器。 */
+function buildReachId(activityId: string, nodeId: string) {
+  const aid = String(activityId || 'draft').trim() || 'draft';
+  const nid = String(nodeId || '').trim() || 'node';
+  let hash = 0;
+  const value = `${aid}:${nid}`;
+  for (let i = 0; i < value.length; i += 1) {
+    hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+  }
+  return `${aid}R${hash.toString(16).slice(-6).padStart(6, '0').toUpperCase()}`;
+}
+
+function buildApprovalMatrixCanvas(activityId: string): { nodes: DesignNode[]; edges: DesignEdge[] } {
+  const sms = resolveSmsLibraryEntry('A');
+  const smsContent = sms?.content || '';
+  const smsReachId = buildReachId(activityId, 'n3');
+  const couponReachId = buildReachId(activityId, 'n4');
+  return {
+    nodes: [
+      { id: 'n1', name: '开始', type: '开始', config: '即时执行', x: 80, y: 160 },
+      {
+        id: 'n2',
+        name: '选人',
+        type: '人群',
+        config: '人群标签：审批矩阵目标人群',
+        meta: {
+          audienceSource: 'tag',
+          tagKey: '行为类::审批矩阵目标人群',
+          tagKeys: '行为类::审批矩阵目标人群',
+          tagGroup: '行为类',
+          tagName: '审批矩阵目标人群',
+          audienceCenters: '长寿工惠,山城工惠',
+        },
+        x: 280,
+        y: 160,
+      },
+      {
+        id: 'n3',
+        name: '发短信',
+        type: '触达',
+        config: smsContent,
+        meta: {
+          reachName: '审批矩阵短信',
+          smsTemplateKey: 'A',
+          smsContent,
+          smsChannel: 'normal',
+          smsMaxSend: '2',
+          reachId: smsReachId,
+          baseBatchKey: smsReachId,
+        },
+        x: 500,
+        y: 160,
+      },
+      {
+        id: 'n4',
+        name: '小程序发券',
+        type: '触达',
+        config: '发券·会员日折扣券 ×1',
+        meta: {
+          reachName: '审批矩阵发券',
+          couponId: '2104816892049805316',
+          couponIds: '2104816892049805316',
+          couponName: '会员日折扣券',
+          couponNames: '会员日折扣券',
+          couponCount: '1',
+          reachId: couponReachId,
+          baseBatchKey: couponReachId,
+        },
+        x: 720,
+        y: 160,
+      },
+      { id: 'n5', name: '结束', type: '结束', config: '完成', x: 940, y: 160 },
+    ],
+    edges: [
+      { id: 'e-am-1', source: 'n1', target: 'n2', sourceSide: 'right', targetSide: 'left' },
+      { id: 'e-am-2', source: 'n2', target: 'n3', sourceSide: 'right', targetSide: 'left' },
+      { id: 'e-am-3', source: 'n3', target: 'n4', sourceSide: 'right', targetSide: 'left' },
+      { id: 'e-am-4', source: 'n4', target: 'n5', sourceSide: 'right', targetSide: 'left' },
+    ],
+  };
+}
+
 function resolveDesignNodes(item?: { id?: string; name?: string; nodes?: any[] } | null) {
   if (item?.nodes?.length) return item.nodes;
   if (isFestivalCare4(item)) return festivalCare4DesignNodes();
   if (isSilentWake8(item)) return silentWake8DesignNodes();
   if (isBirthdayBlessing(item)) return birthdayBlessingDesignNodes();
+  if (isApprovalMatrixActivity(item)) {
+    return buildApprovalMatrixCanvas(item?.id || 'draft').nodes;
+  }
   return [
     { id: 'n1', name: '开始', type: '开始', config: '活动触发' },
     { id: 'n2', name: '人群圈选', type: '人群', config: '静态人群 · 高价值客户' },
@@ -343,6 +443,9 @@ function resolveDesignEdges(item?: { id?: string; name?: string; edges?: any[] }
   if (Array.isArray(item?.edges)) return item.edges;
   if (isFestivalCare4(item)) return festivalCare4DesignEdges();
   if (isBirthdayBlessing(item)) return birthdayBlessingDesignEdges();
+  if (isApprovalMatrixActivity(item)) {
+    return buildApprovalMatrixCanvas(item?.id || 'draft').edges;
+  }
   return null;
 }
 
@@ -416,7 +519,7 @@ function festivalCare4ReportSummary() {
   const convertFail = judge.failed;
   return {
     entered: 12840,
-    /** 漏斗：触达成功 = 转换成功 + 转换失败 */
+    /** 漏斗：触达成功 = 转化成功 + 转化失败 */
     reachSuccess: convertSuccess + convertFail,
     reachFail: sms.failed,
     convertSuccess,
@@ -529,7 +632,7 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
   const approver = APPROVER_POOL[(i + 1) % 3];
   const createdAt = `2026-0${(i % 6) + 1}-${String(10 + (i % 15)).padStart(2, '0')} 10:00:00`;
   const executed =
-    status === '进行中' || status === '已暂停' || status === '已结束'
+    status === '进行中' || status === '已结束'
       ? `2026-0${(i % 6) + 1}-${String(12 + (i % 10)).padStart(2, '0')} ${String(9 + (i % 8)).padStart(2, '0')}:30:00`
       : undefined;
   return {
@@ -544,7 +647,7 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
     mine: creator === 'demo',
     approver: status === '待审批' && i % 7 === 1 ? 'demo' : approver,
     canEdit: ['草稿', '已驳回', '已通过'].includes(status),
-    canDelete: !['进行中', '已暂停'].includes(status),
+    canDelete: status !== '进行中',
     pinned: i === 0,
   };
 });
@@ -597,6 +700,75 @@ let activities: ActivityRow[] = Array.from({ length: 16 }).map((_, i) => {
     if (a.status === '已结束' && !a.executedAt) {
       a.executedAt = a.createdAt?.replace('10:00:00', '09:30:00') || '2026-07-08 10:00:00';
     }
+  });
+
+  const approvalMatrixSeeds: Array<{
+    id: string;
+    name: string;
+    status: '已驳回' | '已通过';
+    creator: string;
+    approver: string;
+    mine: boolean;
+    createdAt: string;
+    executedAt?: string;
+    centers: string[];
+  }> = [
+    {
+      id: 'ACT_MATRIX_SELF_REJECTED',
+      name: '审批矩阵-本人已驳回',
+      status: '已驳回',
+      creator: 'demo',
+      approver: 'WangSiyi',
+      mine: true,
+      createdAt: '2026-10-23 09:00:00',
+      centers: ['长寿工惠', '山城工惠'],
+    },
+    {
+      id: 'ACT_MATRIX_OTHER_APPROVED',
+      name: '审批矩阵-非本人已通过',
+      status: '已通过',
+      creator: 'WangSiyi',
+      approver: 'JiangYajuan',
+      mine: false,
+      createdAt: '2026-10-23 10:00:00',
+      executedAt: '2026-10-24 09:30:00',
+      centers: ['长寿工惠', '山城工惠'],
+    },
+    {
+      id: 'ACT_MATRIX_OTHER_REJECTED',
+      name: '审批矩阵-非本人已驳回',
+      status: '已驳回',
+      creator: 'JiangYajuan',
+      approver: 'WangSiyi',
+      mine: false,
+      createdAt: '2026-10-23 11:00:00',
+      centers: ['长寿工惠', '山城工惠'],
+    },
+    {
+      id: 'ACT_MATRIX_SELF_APPROVED',
+      name: '审批矩阵-本人已通过',
+      status: '已通过',
+      creator: 'demo',
+      approver: 'WangSiyi',
+      mine: true,
+      createdAt: '2026-10-24 09:00:00',
+      executedAt: '2026-10-25 09:30:00',
+      centers: ['长寿工惠', '山城工惠'],
+    },
+  ];
+  approvalMatrixSeeds.forEach((seed) => {
+    if (activities.some((activity) => activity.id === seed.id)) return;
+    const canvas = buildApprovalMatrixCanvas(seed.id);
+    activities.push({
+      ...seed,
+      catalog: '文旅营销',
+      periodic: false,
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      nodes: canvas.nodes,
+      edges: canvas.edges,
+    });
   });
 })();
 
@@ -659,7 +831,7 @@ function patchActivity(id: string, patch: Partial<ActivityRow>) {
 }
 
 function isExecutedStatus(status: string) {
-  return ['进行中', '已暂停', '已结束'].includes(status);
+  return ['进行中', '已结束'].includes(status);
 }
 
 function fail(res: Response, errorMessage: string) {
@@ -684,6 +856,11 @@ export default {
       executedAtRange,
     } = req.query as Record<string, string>;
     let list = [...activities];
+    // 「周期活动」取开始节点执行方式（周期性执行），随画布实时变化
+    list = list.map((x) => ({
+      ...x,
+      periodic: isPeriodicStartNode(resolveDesignNodes(x)),
+    }));
     if (catalog && catalog !== '所有' && catalog !== '全部') {
       list = list.filter((x) => x.catalog === catalog);
     }
@@ -754,7 +931,7 @@ export default {
       catalog: body.category || body.catalog || '未分类',
       creator,
       createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
-      periodic: !!body.periodic,
+      periodic: isPeriodicStartNode(design.nodes),
       mine: true,
       approver,
       canEdit: true,
@@ -766,6 +943,61 @@ export default {
     };
     activities = [item, ...activities];
     appendAudit(creator, '创建活动', item.name);
+    res.json({ success: true, data: item });
+  },
+  'POST /api/crowd-marketing/activities/:id/copy': (req: Request, res: Response) => {
+    const source = findActivity(String(req.params.id));
+    if (!source) {
+      fail(res, '活动不存在');
+      return;
+    }
+    const body = (req.body || {}) as Record<string, any>;
+    const creator = String(body.currentUser || body.creator || 'demo');
+    // 审批人沿用源活动；若源审批人不在当前账号可选名单内，取名单首项
+    const options = getApproverOptionsForCreator(creator);
+    let approver = String(source.approver || '').trim();
+    if (!options.includes(approver)) approver = options[0] || '';
+    const err = validateActivityApprover(creator, approver);
+    if (err) {
+      fail(res, err);
+      return;
+    }
+    const newId = `ACT${Date.now() % 1000000}`;
+    const name = buildCopyActivityName(
+      source.name,
+      activities.map((a) => a.name),
+    );
+    // 画布整体复制；触达身份按新活动 ID 重算，避免批次键与源活动串号
+    const nodes = copyCanvasNodes(
+      Array.isArray(source.nodes) && source.nodes.length
+        ? source.nodes
+        : resolveDesignNodes(source),
+      newId,
+    );
+    const edges = copyCanvasEdges(
+      Array.isArray(source.edges) && source.edges.length
+        ? source.edges
+        : resolveDesignEdges(source) || [],
+    );
+    const item: ActivityRow = {
+      id: newId,
+      name,
+      status: '草稿',
+      catalog: source.catalog,
+      creator,
+      createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      periodic: isPeriodicStartNode(nodes),
+      mine: true,
+      approver,
+      canEdit: true,
+      canDelete: true,
+      pinned: false,
+      templateId: source.templateId,
+      nodes,
+      edges,
+    };
+    activities = [item, ...activities];
+    appendAudit(creator, '复制活动', `${source.name} → ${item.name}`);
     res.json({ success: true, data: item });
   },
   'POST /api/crowd-marketing/activities/:id/pin': (req: Request, res: Response) => {
@@ -856,17 +1088,14 @@ export default {
       fail(res, '活动不存在');
       return;
     }
-    if (item.status === '已暂停') {
-      const updated = patchActivity(item.id, {
-        status: '进行中',
-        canEdit: false,
-        canDelete: false,
-      });
-      res.json({ success: true, data: updated });
-      return;
-    }
     if (item.status !== '已通过') {
       fail(res, '须审批通过后才能正式执行');
+      return;
+    }
+    /** 正式执行前校验开始节点的时间范围（无节点时按模板设计解析） */
+    const windowCheck = validateStartWindow(resolveDesignNodes(item));
+    if (!windowCheck.ok) {
+      fail(res, windowCheck.message);
       return;
     }
     const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -878,17 +1107,23 @@ export default {
     });
     res.json({ success: true, data: updated });
   },
-  'POST /api/crowd-marketing/activities/:id/pause': (req: Request, res: Response) => {
+  'POST /api/crowd-marketing/activities/:id/terminate': (req: Request, res: Response) => {
     const item = findActivity(req.params.id);
     if (!item) {
       fail(res, '活动不存在');
       return;
     }
     if (item.status !== '进行中') {
-      fail(res, '仅进行中的活动可暂停');
+      fail(res, '仅进行中的活动可终止执行');
       return;
     }
-    const updated = patchActivity(item.id, { status: '已暂停', canEdit: false, canDelete: false });
+    const currentUser = String((req.body || {}).currentUser || 'demo');
+    const updated = patchActivity(item.id, {
+      status: '已结束',
+      canEdit: false,
+      canDelete: true,
+    });
+    appendAudit(currentUser, '终止执行', item.name);
     res.json({ success: true, data: updated });
   },
   'POST /api/crowd-marketing/activities/:id/invalidate-approve': (req: Request, res: Response) => {
@@ -897,7 +1132,7 @@ export default {
       fail(res, '活动不存在');
       return;
     }
-    if (!['已通过', '进行中', '已暂停'].includes(item.status)) {
+    if (!['已通过', '进行中'].includes(item.status)) {
       res.json({ success: true, data: item, changed: false });
       return;
     }

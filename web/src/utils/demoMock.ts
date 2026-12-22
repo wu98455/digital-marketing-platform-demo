@@ -11,6 +11,7 @@ import {
   getUsers,
   saveUsers,
 } from './systemAdminStore';
+import { localDate, localDateTime } from './localTime';
 
 const AUTH_KEY = 'antd-prototype-demo-auth';
 const PROFILE_KEY = 'dmp-account-profile-v1';
@@ -35,8 +36,8 @@ const tableData: API.RuleListItem[] = Array.from({ length: 20 }).map(
     desc: '这是一段描述',
     callNo: Math.floor(Math.random() * 1000),
     status: Math.floor(Math.random() * 10) % 4,
-    updatedAt: new Date().toISOString().slice(0, 10),
-    createdAt: new Date().toISOString().slice(0, 10),
+    updatedAt: localDate(),
+    createdAt: localDate(),
     progress: Math.ceil(Math.random() * 100),
   }),
 );
@@ -103,7 +104,7 @@ function toCurrentUser(username: string): API.CurrentUser {
     email: profile.email || `${username}@marketing.local`,
     signature: profile.signature || role?.description || '',
     title: role?.name || '用户',
-    group: '数字营销平台',
+    group: '重庆旅游云信息科技有限公司',
     tags: role?.name ? [{ key: '0', label: role.name }] : [],
     notifyCount: 12,
     unreadCount: 11,
@@ -172,7 +173,7 @@ export async function demoLogin(body: API.LoginParams): Promise<API.LoginResult>
       const copy = [...list];
       copy[idx] = {
         ...copy[idx],
-        lastLoginAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        lastLoginAt: localDateTime(),
       };
       saveUsers(copy);
     }

@@ -3,7 +3,6 @@ import {
   ModalForm,
   PageContainer,
   ProFormSelect,
-  ProFormSwitch,
   ProFormText,
   ProTable,
 } from '@ant-design/pro-components';
@@ -19,20 +18,20 @@ import {
   sortByExecutedThenCreated,
 } from '@/utils/resourceAccess';
 import { useAllowedCenters } from '@/utils/useAllowedCenters';
+import { displayUserName, isSameUser } from '@/utils/userDisplay';
 
-/** 仅正式执行过的活动展示「执行结果」入口 */
+/** 仅正式运行过的活动展示「运行结果」入口 */
 const isExecutedStatus = (status?: string) =>
-  ['进行中', '已暂停', '已结束'].includes(status || '');
+  ['进行中', '已结束'].includes(status || '');
 
 const canViewExecResult = isExecutedStatus;
 
-/** 列表可改基本信息：未执行；正式执行后不可编辑 */
+/** 列表可改基本信息：未运行；正式运行后不可编辑 */
 const canEditByStatus = (status?: string) =>
   ['草稿', '已驳回', '已通过'].includes(status || '');
 
-/** 进行中 / 已暂停不可删；其余可删 */
-const canDeleteByStatus = (status?: string) =>
-  !['进行中', '已暂停'].includes(status || '');
+/** 进行中不可删；其余可删 */
+const canDeleteByStatus = (status?: string) => status !== '进行中';
 
 /** 浅底色 Tag + 左侧实心圆点（对齐设计稿「校验状态」样式） */
 const ACTIVITY_STATUS_TAG: Record<string, string> = {
@@ -41,7 +40,6 @@ const ACTIVITY_STATUS_TAG: Record<string, string> = {
   已通过: 'success',
   已驳回: 'error',
   进行中: 'processing',
-  已暂停: 'warning',
   已结束: 'default',
 };
 
@@ -142,7 +140,6 @@ const ACTIVITY_STATUS_FILTER = [
   '已通过',
   '已驳回',
   '进行中',
-  '已暂停',
   '已结束',
 ] as const;
 
@@ -184,6 +181,9 @@ const ActivityList: React.FC = () => {
     allowSelfApprove: false,
     approvers: [],
   });
+  const [approverCandidates, setApproverCandidates] = useState<
+    { username: string; name: string }[]
+  >([]);
 
   createSubmitRef.current = {
     formMode,
@@ -198,11 +198,15 @@ const ActivityList: React.FC = () => {
 
   const approverOptions = useMemo(
     () =>
-      (approvalSettings.approvers || []).map((name) => ({
-        label: name === CURRENT_USER ? `${name}（自己）` : name,
-        value: name,
-      })),
-    [approvalSettings.approvers, CURRENT_USER],
+      (approvalSettings.approvers || []).map((uname) => {
+        const hit = approverCandidates.find((c) => c.username === uname);
+        const label = hit?.name || displayUserName(uname) || uname;
+        return {
+          label: uname === CURRENT_USER ? `${label}（自己）` : label,
+          value: uname,
+        };
+      }),
+    [approvalSettings.approvers, approverCandidates, CURRENT_USER],
   );
 
   const loadTemplates = async () => {
@@ -226,6 +230,12 @@ const ActivityList: React.FC = () => {
         ? res.data
         : res;
     const approvers = Array.isArray(payload?.approvers) ? payload.approvers.map(String) : [];
+    const options = Array.isArray(payload?.options)
+      ? payload.options
+          .map((o: any) => ({ username: String(o?.username || ''), name: String(o?.name || '') }))
+          .filter((o: { username: string }) => !!o.username)
+      : [];
+    setApproverCandidates(options);
     const next: ApproverProfile = {
       allowSelfApprove: !!payload?.allowSelfApprove,
       approvers,
@@ -252,12 +262,11 @@ const ActivityList: React.FC = () => {
     const settings = await loadApprovalSettings();
     await loadTemplates();
     if (!settings.approvers.length) {
-      message.warning('请先在「系统管理 / 用户管理」为当前账号配置审批人');
+      message.warning('当前组织暂无可用审批人，请先在「系统管理 / 组织架构」添加成员');
     }
     const values = {
       name: undefined,
       category: '未分类',
-      periodic: false,
       template: 'blank',
       approver: settings.approvers[0] || undefined,
     };
@@ -276,7 +285,6 @@ const ActivityList: React.FC = () => {
     const values = {
       name: row.name,
       category: row.catalog,
-      periodic: !!row.periodic,
       approver: row.approver || undefined,
     };
     setCreateOpen(true);
@@ -361,39 +369,65 @@ const ActivityList: React.FC = () => {
   };
 
   const handleFormalRun = (row: ActivityItem) => {
-    const resume = row.status === '已暂停';
     Modal.confirm({
-      title: resume ? `恢复执行「${row.name}」？` : `正式执行「${row.name}」？`,
-      content: resume
-        ? '活动将从已暂停恢复为进行中。'
-        : '确认后活动进入进行中，开始正式投放（演示）。',
-      okText: resume ? '恢复执行' : '正式执行',
+      title: `正式运行「${row.name}」？`,
+      content: '确认后活动进入进行中，开始正式投放（演示）。',
+      okText: '正式运行',
       onOk: async () => {
         const res = await request<{ success: boolean; errorMessage?: string }>(
           `/api/crowd-marketing/activities/${row.id}/formal-run`,
           { method: 'POST', data: { currentUser: CURRENT_USER } },
         );
         if (res?.success === false) {
-          message.error(res.errorMessage || '须审批通过后才能正式执行');
+          message.error(res.errorMessage || '须审批通过后才能正式运行');
           return;
         }
-        message.success(resume ? '已恢复执行' : '已开始正式执行');
+        message.success('已开始正式运行');
         actionRef.current?.reload();
       },
     });
   };
 
-  const handlePause = async (row: ActivityItem) => {
-    const res = await request<{ success: boolean; errorMessage?: string }>(
-      `/api/crowd-marketing/activities/${row.id}/pause`,
-      { method: 'POST', data: { currentUser: CURRENT_USER } },
-    );
-    if (res?.success === false) {
-      message.error(res.errorMessage || '无法暂停');
-      return;
-    }
-    message.success('已暂停');
-    actionRef.current?.reload();
+  const handleTerminate = (row: ActivityItem) => {
+    Modal.confirm({
+      title: `终止运行「${row.name}」？`,
+      content: '终止后活动直接结束（状态变为已结束），不可恢复、不可再正式运行。',
+      okText: '终止运行',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const res = await request<{ success: boolean; errorMessage?: string }>(
+          `/api/crowd-marketing/activities/${row.id}/terminate`,
+          { method: 'POST', data: { currentUser: CURRENT_USER } },
+        );
+        if (res?.success === false) {
+          message.error(res.errorMessage || '终止失败');
+          return;
+        }
+        message.success('已终止运行，活动已结束');
+        actionRef.current?.reload();
+      },
+    });
+  };
+
+  const handleCopy = (row: ActivityItem) => {
+    Modal.confirm({
+      title: `复制活动「${row.name}」？`,
+      content: '复制后会生成一个「-复制」后缀的草稿活动，画布结构一并复制，可直接接着改。',
+      onOk: async () => {
+        const res = await request<{ success: boolean; errorMessage?: string; data?: any }>(
+          `/api/crowd-marketing/activities/${row.id}/copy`,
+          { method: 'POST', data: { currentUser: CURRENT_USER } },
+        );
+        if (res?.success === false) {
+          message.error(res.errorMessage || '复制失败');
+          return;
+        }
+        message.success('已复制为草稿活动');
+        actionRef.current?.reload();
+        const newId = res?.data?.id;
+        if (newId) history.push(`/crowd-marketing/activity/design/${newId}`);
+      },
+    });
   };
 
   const columns: ProColumns<ActivityItem>[] = [
@@ -411,7 +445,6 @@ const ActivityList: React.FC = () => {
         已通过: { text: '已通过' },
         已驳回: { text: '已驳回' },
         进行中: { text: '进行中' },
-        已暂停: { text: '已暂停' },
         已结束: { text: '已结束' },
       },
     },
@@ -436,7 +469,7 @@ const ActivityList: React.FC = () => {
       valueEnum: { 全部: { text: '全部' }, 是: { text: '是' }, 否: { text: '否' } },
     },
     {
-      title: '执行时间',
+      title: '运行时间',
       dataIndex: 'executedAtRange',
       hideInTable: true,
       valueType: 'dateRange',
@@ -477,10 +510,22 @@ const ActivityList: React.FC = () => {
       width: 90,
       render: (_, row) => (row.periodic ? '是' : '否'),
     },
-    { title: '审批人', dataIndex: 'approver', search: false, width: 100 },
-    { title: '创建人', dataIndex: 'creator', search: false, width: 100 },
     {
-      title: '执行时间',
+      title: '审批人',
+      dataIndex: 'approver',
+      search: false,
+      width: 100,
+      render: (_, row) => displayUserName(row.approver) || '—',
+    },
+    {
+      title: '创建人',
+      dataIndex: 'creator',
+      search: false,
+      width: 100,
+      render: (_, row) => displayUserName(row.creator) || '—',
+    },
+    {
+      title: '运行时间',
       dataIndex: 'executedAt',
       search: false,
       width: 170,
@@ -501,15 +546,19 @@ const ActivityList: React.FC = () => {
       render: (_, row) => {
         /** 仅指定审批人可见通过/驳回 */
         const canDecide =
-          row.status === '待审批' && String(row.approver || '') === CURRENT_USER;
+          row.status === '待审批' && isSameUser(row.approver, CURRENT_USER);
         const mine = isResourceOwner(row.creator, CURRENT_USER);
         const canFormalRun = canExecute && mine && row.status === '已通过';
-        const canResume = canExecute && mine && row.status === '已暂停';
-        const canPause = canExecute && mine && row.status === '进行中';
+        const canTerminate = canExecute && mine && row.status === '进行中';
         const showEdit = mine && canEditByStatus(row.status);
         const showExecResult = canViewExecResult(row.status);
         const showDelete = mine && canDeleteByStatus(row.status);
         const moreItems = [
+          {
+            key: 'copy',
+            label: '复制',
+            onClick: () => handleCopy(row),
+          },
           ...(mine
             ? [
                 {
@@ -530,11 +579,15 @@ const ActivityList: React.FC = () => {
                 },
               ]
             : []),
-          {
-            key: 'copy',
-            label: '复制',
-            onClick: () => message.success('已复制（演示）'),
-          },
+          ...(canTerminate
+            ? [
+                {
+                  key: 'terminate',
+                  label: '终止运行',
+                  onClick: () => handleTerminate(row),
+                },
+              ]
+            : []),
           ...(showDelete
             ? [
                 {
@@ -556,6 +609,14 @@ const ActivityList: React.FC = () => {
         ];
         return (
           <div className="table-op-row">
+            <a
+              title={mine ? '只读查看画布（不可修改）' : '非本人创建：仅可查看与复制'}
+              onClick={() =>
+                history.push(`/crowd-marketing/activity/design/${row.id}?view=1`)
+              }
+            >
+              查看
+            </a>
             {canDecide ? (
               <>
                 <a onClick={() => handleApprove(row)}>通过</a>
@@ -563,14 +624,12 @@ const ActivityList: React.FC = () => {
               </>
             ) : null}
             {canFormalRun ? (
-              <a onClick={() => handleFormalRun(row)}>正式执行</a>
+              <a onClick={() => handleFormalRun(row)}>正式运行</a>
             ) : null}
-            {canResume ? <a onClick={() => handleFormalRun(row)}>恢复执行</a> : null}
-            {canPause ? <a onClick={() => handlePause(row)}>暂停</a> : null}
             {showEdit ? <a onClick={() => openEditActivity(row)}>编辑</a> : null}
             {showExecResult ? (
               <a onClick={() => history.push(`/crowd-marketing/activity/report/${row.id}`)}>
-                执行结果
+                运行结果
               </a>
             ) : null}
             <Dropdown menu={{ items: moreItems }}>
@@ -734,15 +793,15 @@ const ActivityList: React.FC = () => {
               return false;
             }
             if (!settings.approvers.length) {
-              message.error('请先在「系统管理 / 用户管理」为当前账号配置审批人');
+              message.error('当前组织暂无可用审批人，请先在「系统管理 / 组织架构」添加成员');
               return false;
             }
             if (!settings.approvers.includes(approver)) {
-              message.error('审批人不在您的可选名单中，请重新选择');
+              message.error('审批人不在当前组织成员范围内，请重新选择');
               return false;
             }
             if (!settings.allowSelfApprove && approver === currentUser) {
-              message.error('当前账号不允许自己审批，请选择其他审批人或在用户管理中开启');
+              message.error('当前账号不允许自己审批，请选择其他审批人');
               return false;
             }
             const actName = String(values.name || '').trim();
@@ -761,7 +820,6 @@ const ActivityList: React.FC = () => {
                   name: actName,
                   category: values.category,
                   catalog: values.category,
-                  periodic: !!values.periodic,
                   approver,
                 },
                 skipErrorHandler: true,
@@ -780,7 +838,6 @@ const ActivityList: React.FC = () => {
                 name: actName,
                 category: values.category,
                 catalog: values.category,
-                periodic: !!values.periodic,
                 template: values.template,
                 approver,
                 currentUser,
@@ -883,7 +940,6 @@ const ActivityList: React.FC = () => {
             </Space>
           }
         />
-        <ProFormSwitch name="periodic" label="周期性活动" />
         <ProFormSelect
           name="approver"
           label="审批人"
@@ -891,7 +947,17 @@ const ActivityList: React.FC = () => {
           rules={[{ required: true, message: '请选择审批人' }]}
           fieldProps={{
             allowClear: false,
-            placeholder: approverOptions.length ? '请选择审批人' : '暂无可用审批人',
+            showSearch: true,
+            optionFilterProp: 'label',
+            filterOption: (input: string, option?: { label?: string; value?: string }) => {
+              const kw = String(input || '').trim().toLowerCase();
+              if (!kw) return true;
+              return (
+                String(option?.label || '').toLowerCase().includes(kw) ||
+                String(option?.value || '').toLowerCase().includes(kw)
+              );
+            },
+            placeholder: approverOptions.length ? '输入姓名搜索审批人' : '当前组织暂无可用审批人',
             disabled: !approverOptions.length,
             onChange: (v: unknown) => {
               createForm.setFieldsValue({ approver: normalizeApproverValue(v) });
@@ -948,8 +1014,8 @@ const ActivityList: React.FC = () => {
 const TypographyHint: React.FC<{ allowSelf: boolean }> = ({ allowSelf }) => (
   <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
     {allowSelf
-      ? '审批人来自当前账号在「用户管理」中的配置；可选自己，仍须提交并通过'
-      : '审批人来自当前账号在「用户管理」中的配置；当前不允许自己审批'}
+      ? '审批人可选当前组织的全部成员，包含自己；可选自己，仍须提交并通过'
+      : '审批人可选当前组织的全部成员；当前账号不允许自己审批'}
   </span>
 );
 

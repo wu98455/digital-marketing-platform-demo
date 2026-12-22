@@ -33,8 +33,17 @@ type Props = {
 
 const KIND_LABEL: Record<CatalogKind, string> = {
   customer: '人群标签',
-  product: '商品数据',
+  product: '商品标签',
   campaign: '专题活动',
+};
+
+type CategoryModalState = {
+  open: boolean;
+  mode: 'add' | 'edit';
+  /** 从哪个弹窗发起的分类操作：新增标签 / 编辑标签 */
+  scope: 'add' | 'edit';
+  from: string;
+  name: string;
 };
 
 const TagLibraryDrawer: React.FC<Props> = ({
@@ -46,11 +55,21 @@ const TagLibraryDrawer: React.FC<Props> = ({
   onRenameApply,
   onDeleteApply,
 }) => {
-  const { getCatalog, addGroup, addTag, renameTag, deleteTag } = useTagCatalog();
+  const { getCatalog, addGroup, renameGroup, deleteGroup, addTag, renameTag, deleteTag } =
+    useTagCatalog();
   const catalog = getCatalog(kind);
   const [keyword, setKeyword] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [editItem, setEditItem] = useState<TagItem | null>(null);
+  const [addCategory, setAddCategory] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [categoryModal, setCategoryModal] = useState<CategoryModalState>({
+    open: false,
+    mode: 'add',
+    scope: 'add',
+    from: '',
+    name: '',
+  });
   const [form] = Form.useForm();
   const [editForm] = Form.useForm();
 
@@ -67,16 +86,131 @@ const TagLibraryDrawer: React.FC<Props> = ({
 
   const groupOptions = catalog.map((g) => ({ label: g.group, value: g.group }));
 
-  const handleAdd = async () => {
-    const values = await form.validateFields();
-    let group = values.group as string;
-    if (values.newGroup?.trim()) {
-      const err = addGroup(kind, values.newGroup.trim());
-      if (err && err !== '分组已存在') {
+  const tagsOfCategory = (name: string) =>
+    catalog.find((g) => g.group === name)?.tags.length || 0;
+
+  const openAdd = () => {
+    setAddCategory(catalog[0]?.group || '');
+    setAddOpen(true);
+  };
+
+  const openCategoryModal = (mode: 'add' | 'edit', scope: 'add' | 'edit', from: string) => {
+    if (mode === 'edit' && !from) {
+      message.warning('请先选择要编辑的分类');
+      return;
+    }
+    setCategoryModal({
+      open: true,
+      mode,
+      scope,
+      from,
+      name: mode === 'edit' ? from : '',
+    });
+  };
+
+  const submitCategoryModal = () => {
+    const name = categoryModal.name.trim();
+    if (!name) {
+      message.warning('请输入分类名');
+      return;
+    }
+    if (categoryModal.mode === 'add') {
+      const err = addGroup(kind, name);
+      if (err) {
         message.error(err);
         return;
       }
-      group = values.newGroup.trim();
+      if (categoryModal.scope === 'edit') {
+        editForm.setFieldsValue({ group: name });
+        setEditCategory(name);
+      } else {
+        form.setFieldsValue({ group: name });
+        setAddCategory(name);
+      }
+      message.success('已新增分类');
+    } else {
+      const from = categoryModal.from;
+      const tagsInCategory = catalog.find((g) => g.group === from)?.tags || [];
+      if (name !== from) {
+        const err = renameGroup(kind, from, name);
+        if (err) {
+          message.error(err);
+          return;
+        }
+        // 已打在数据上的标签同步改到新分类下
+        tagsInCategory.forEach((tag) =>
+          onRenameApply?.({ group: from, tag }, { group: name, tag }),
+        );
+      }
+      if (form.getFieldValue('group') === from) {
+        form.setFieldsValue({ group: name });
+        setAddCategory(name);
+      }
+      if (editForm.getFieldValue('group') === from) {
+        editForm.setFieldsValue({ group: name });
+        setEditCategory(name);
+      }
+      if (editItem?.group === from) setEditItem({ group: name, tag: editItem.tag });
+      message.success('已修改分类');
+    }
+    setCategoryModal((s) => ({ ...s, open: false }));
+  };
+
+  const handleDeleteCategory = (scope: 'add' | 'edit', name: string) => {
+    if (!name) {
+      message.warning('请先选择分类');
+      return;
+    }
+    const count = tagsOfCategory(name);
+    if (count > 0) {
+      message.error(`分类「${name}」下还有 ${count} 个标签，请先删除或移走标签后再删除分类`);
+      return;
+    }
+    const remain = catalog.filter((g) => g.group !== name);
+    Modal.confirm({
+      title: `删除分类「${name}」？`,
+      content: '仅允许删除空分类（无下属标签）。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: () => {
+        const err = deleteGroup(kind, name);
+        if (err) {
+          message.error(err);
+          return;
+        }
+        const next = remain[0]?.group || '';
+        if (scope === 'edit') {
+          editForm.setFieldsValue({ group: next });
+          setEditCategory(next);
+        } else {
+          form.setFieldsValue({ group: next });
+          setAddCategory(next);
+        }
+        message.success('已删除分类');
+      },
+    });
+  };
+
+  const categoryActions = (scope: 'add' | 'edit', current: string) => (
+    <Space size={8} wrap style={{ marginTop: -8, marginBottom: 16 }}>
+      <Button size="small" onClick={() => openCategoryModal('add', scope, '')}>
+        新增分类
+      </Button>
+      <Button size="small" onClick={() => openCategoryModal('edit', scope, current)}>
+        编辑分类
+      </Button>
+      <Button size="small" danger onClick={() => handleDeleteCategory(scope, current)}>
+        删除分类
+      </Button>
+    </Space>
+  );
+
+  const handleAdd = async () => {
+    const values = await form.validateFields();
+    const group = String(values.group || '').trim();
+    if (!group) {
+      message.warning('请选择分类');
+      return;
     }
     const err = addTag(kind, group, values.tag);
     if (err) {
@@ -86,6 +220,7 @@ const TagLibraryDrawer: React.FC<Props> = ({
     message.success('已新增标签');
     setAddOpen(false);
     form.resetFields();
+    setAddCategory('');
   };
 
   const confirmEdit = async () => {
@@ -102,6 +237,7 @@ const TagLibraryDrawer: React.FC<Props> = ({
       onRenameApply?.(editItem, to);
       message.success('已更新标签');
       setEditItem(null);
+      setEditCategory('');
     };
     if (usage > 0) {
       Modal.confirm({
@@ -151,14 +287,14 @@ const TagLibraryDrawer: React.FC<Props> = ({
         width={480}
         destroyOnHidden
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>
             新增标签
           </Button>
         }
       >
         <Input.Search
           allowClear
-          placeholder="搜索分组 / 标签"
+          placeholder="搜索分类 / 标签"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           style={{ marginBottom: 16 }}
@@ -173,7 +309,7 @@ const TagLibraryDrawer: React.FC<Props> = ({
               </Typography.Text>
               <Space wrap size={[8, 8]}>
                 {g.tags.length === 0 ? (
-                  <Typography.Text type="secondary">本组暂无标签</Typography.Text>
+                  <Typography.Text type="secondary">本分类暂无标签</Typography.Text>
                 ) : (
                   g.tags.map((tag) => {
                     const item = { group: g.group, tag };
@@ -197,6 +333,7 @@ const TagLibraryDrawer: React.FC<Props> = ({
                           style={{ cursor: 'pointer', marginRight: 4 }}
                           onClick={() => {
                             setEditItem(item);
+                            setEditCategory(item.group);
                             editForm.setFieldsValue({ group: item.group, tag: item.tag });
                           }}
                         />
@@ -213,7 +350,7 @@ const TagLibraryDrawer: React.FC<Props> = ({
           ))
         )}
         <Typography.Paragraph type="secondary" style={{ marginTop: 16, fontSize: 12 }}>
-          数字表示当前会话中已使用该标签的数据条数。编辑/删除占用中的标签会弹窗警示。
+          数字表示当前会话中已使用该标签的数据条数。编辑/删除占用中的标签会弹窗警示；分类下还有标签时不可删除该分类。
         </Typography.Paragraph>
       </Drawer>
 
@@ -224,13 +361,21 @@ const TagLibraryDrawer: React.FC<Props> = ({
         onOk={handleAdd}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item name="group" label="所属分组" rules={[{ required: true, message: '请选择分组' }]}>
-            <Select options={groupOptions} placeholder="选择分组" />
+        <Form
+          form={form}
+          layout="vertical"
+          style={{ marginTop: 8 }}
+          preserve={false}
+          initialValues={{ group: addCategory || catalog[0]?.group }}
+        >
+          <Form.Item name="group" label="分类" rules={[{ required: true, message: '请选择分类' }]}>
+            <Select
+              options={groupOptions}
+              placeholder="请选择分类"
+              onChange={(v: string) => setAddCategory(v)}
+            />
           </Form.Item>
-          <Form.Item name="newGroup" label="或新建分组">
-            <Input placeholder="填写后将使用新分组" />
-          </Form.Item>
+          {categoryActions('add', addCategory)}
           <Form.Item name="tag" label="标签名称" rules={[{ required: true, message: '请输入标签名' }]}>
             <Input placeholder="例如：高价值" />
           </Form.Item>
@@ -240,26 +385,47 @@ const TagLibraryDrawer: React.FC<Props> = ({
       <Modal
         title="编辑标签"
         open={!!editItem}
-        onCancel={() => setEditItem(null)}
+        onCancel={() => {
+          setEditItem(null);
+          setEditCategory('');
+        }}
         onOk={confirmEdit}
         destroyOnHidden
       >
-        <Form form={editForm} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item name="group" label="所属分组" rules={[{ required: true }]}>
+        <Form
+          form={editForm}
+          layout="vertical"
+          style={{ marginTop: 8 }}
+          preserve={false}
+          initialValues={{ group: editItem?.group, tag: editItem?.tag }}
+        >
+          <Form.Item name="group" label="分类" rules={[{ required: true, message: '请选择分类' }]}>
             <Select
               options={groupOptions}
-              placeholder="选择分组"
-              dropdownRender={(menu) => (
-                <>
-                  {menu}
-                </>
-              )}
+              placeholder="请选择分类"
+              onChange={(v: string) => setEditCategory(v)}
             />
           </Form.Item>
+          {categoryActions('edit', editCategory)}
           <Form.Item name="tag" label="标签名称" rules={[{ required: true, message: '请输入标签名' }]}>
             <Input />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={categoryModal.mode === 'add' ? '新增分类' : '编辑分类'}
+        open={categoryModal.open}
+        onCancel={() => setCategoryModal((s) => ({ ...s, open: false }))}
+        onOk={submitCategoryModal}
+        destroyOnHidden
+      >
+        <Input
+          placeholder="分类名称"
+          value={categoryModal.name}
+          onChange={(e) => setCategoryModal((s) => ({ ...s, name: e.target.value }))}
+          onPressEnter={submitCategoryModal}
+        />
       </Modal>
     </>
   );

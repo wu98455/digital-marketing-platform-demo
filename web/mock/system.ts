@@ -34,10 +34,13 @@ export default {
     send(res, systemAdminHandlers.createUser({ data: req.body }));
   },
   'PUT /api/system/users/:id': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.updateUser({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.updateUser({ pathParams: req.params as any, data: req.body }));
+  },
+  'DELETE /api/system/users/:id': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.deleteUser({ pathParams: req.params as any, data: req.body }));
   },
   'POST /api/system/users/:id/reset-password': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.resetPassword({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.resetPassword({ pathParams: req.params as any, data: req.body }));
   },
   'GET /api/system/users/:username/approver-options': (req: Request, res: Response) => {
     send(
@@ -55,10 +58,10 @@ export default {
     send(res, systemAdminHandlers.createRole({ data: req.body }));
   },
   'PUT /api/system/roles/:id': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.updateRole({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.updateRole({ pathParams: req.params as any, data: req.body }));
   },
   'DELETE /api/system/roles/:id': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.deleteRole({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.deleteRole({ pathParams: req.params as any, data: req.body }));
   },
 
   'GET /api/system/menus': (_req: Request, res: Response) => {
@@ -68,10 +71,10 @@ export default {
     send(res, systemAdminHandlers.createMenu({ data: req.body }));
   },
   'PUT /api/system/menus/:key': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.updateMenu({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.updateMenu({ pathParams: req.params as any, data: req.body }));
   },
   'DELETE /api/system/menus/:key': (req: Request, res: Response) => {
-    send(res, systemAdminHandlers.deleteMenu({ pathParams: req.params, data: req.body }));
+    send(res, systemAdminHandlers.deleteMenu({ pathParams: req.params as any, data: req.body }));
   },
   'POST /api/system/menus/reset': (req: Request, res: Response) => {
     send(res, systemAdminHandlers.resetMenus({ data: req.body }));
@@ -89,5 +92,29 @@ export default {
       return;
     }
     ok(res, { user, role: getRoleById(user.roleId) });
+  },
+  'GET /api/system/org/tree': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.getOrgTree({ params: req.query as any }));
+  },
+  'POST /api/system/org/nodes': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.upsertOrg({ data: req.body }));
+  },
+  'GET /api/system/org/nodes/:key/check-delete': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.checkDeleteOrg({ pathParams: req.params as any, params: req.query as any }));
+  },
+  'DELETE /api/system/org/nodes/:key': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.deleteOrg({ pathParams: req.params as any, data: req.body }));
+  },
+  'GET /api/system/org/persons': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.listOrgPersons({ params: req.query as any }));
+  },
+  'POST /api/system/org/persons': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.upsertOrgPerson({ data: req.body }));
+  },
+  'PUT /api/system/org/persons/:id': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.upsertOrgPerson({ pathParams: req.params as any, data: req.body }));
+  },
+  'DELETE /api/system/org/persons/:id': (req: Request, res: Response) => {
+    send(res, systemAdminHandlers.deleteOrgPerson({ pathParams: req.params as any, data: req.body }));
   },
 };

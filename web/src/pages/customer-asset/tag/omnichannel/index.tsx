@@ -5,6 +5,7 @@ import { Button, Modal, Space, Tree, Upload, message } from 'antd';
 import React, { useRef, useState } from 'react';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 
+import { displayUserName } from '@/utils/userDisplay';
 type TagItem = {
   id: string;
   name: string;
@@ -57,12 +58,19 @@ const OmnichannelTagPage: React.FC = () => {
         transform: (value) => ({ createdStart: value?.[0], createdEnd: value?.[1] }),
       },
     },
-    { title: '标签ID', dataIndex: 'id', search: false, width: 100 },
-    { title: '标签名称', dataIndex: 'name', search: false },
-    { title: '类型', dataIndex: 'type', search: false, width: 100 },
-    { title: '分组', dataIndex: 'group', search: false, width: 120 },
-    { title: '已打标人数', dataIndex: 'taggedCount', search: false, width: 110 },
-    { title: '创建人', dataIndex: 'creator', search: false, width: 110 },
+    { title: '标签ID', dataIndex: 'id', search: false, width: 140, ellipsis: true },
+    { title: '标签名称', dataIndex: 'name', search: false, width: 180, ellipsis: true },
+    { title: '类型', dataIndex: 'type', search: false, width: 100, ellipsis: true },
+    { title: '分组', dataIndex: 'group', search: false, width: 120, ellipsis: true },
+    { title: '已打标人数', dataIndex: 'taggedCount', search: false, width: 110, ellipsis: true },
+    {
+      title: '创建人',
+      dataIndex: 'creator',
+      search: false,
+      width: 110,
+      ellipsis: true,
+      render: (_, row) => displayUserName(row.creator) || '—',
+    },
     { title: '创建时间', dataIndex: 'createdAt', search: false, width: 170 },
     {
       title: '操作',

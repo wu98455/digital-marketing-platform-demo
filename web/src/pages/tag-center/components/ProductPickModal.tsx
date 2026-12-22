@@ -4,6 +4,7 @@ import { request } from '@umijs/max';
 import { Modal, Typography } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
+import { useAllowedCenters } from '@/utils/useAllowedCenters';
 import {
   PRODUCT_LIST_API,
   buildProductPickColumns,
@@ -22,17 +23,22 @@ type Props = {
 };
 
 /**
- * 商品多选弹窗：上筛选、下列表勾选。
- * 筛选项与「商品数据」页保持同步（见 productPickShared）。
+ * 商品多选弹窗：筛选/列表对齐「商品标签」页（不含商品标签与操作）。
  */
 const ProductPickModal: React.FC<Props> = ({ open, title, value, onCancel, onOk }) => {
+  const { centers: allowedCenters } = useAllowedCenters();
   const [selected, setSelected] = useState<SelectedProductRef[]>(value || []);
   const [nameOptions, setNameOptions] = useState<{ label: string; value: string }[]>([]);
   const [idOptions, setIdOptions] = useState<{ label: string; value: string }[]>([]);
+
   const columns = useMemo(
     () =>
-      buildProductPickColumns({ nameOptions, idOptions }) as ProColumns<ProductPickItem>[],
-    [nameOptions, idOptions],
+      buildProductPickColumns({
+        nameOptions,
+        idOptions,
+        centerOptions: allowedCenters.length ? allowedCenters : undefined,
+      }) as ProColumns<ProductPickItem>[],
+    [nameOptions, idOptions, allowedCenters],
   );
 
   useEffect(() => {
@@ -43,31 +49,54 @@ const ProductPickModal: React.FC<Props> = ({ open, title, value, onCancel, onOk 
 
   return (
     <Modal
+      className="product-pick-modal"
       title={title}
       open={open}
       onCancel={onCancel}
       onOk={() => onOk(selected)}
       okText="确定"
-      width={960}
+      width={1120}
       destroyOnHidden
       styles={{
         body: {
           paddingTop: 8,
-          maxHeight: 'min(68vh, 560px)',
+          maxHeight: 'min(72vh, 640px)',
           overflowY: 'auto',
         },
       }}
     >
+      <style>{`
+        .product-pick-modal .ant-pro-query-filter-collapse-button,
+        .product-pick-modal .ant-pro-form-query-filter-collapse-button,
+        .product-pick-modal .ant-pro-query-filter .ant-space-item > a {
+          white-space: nowrap !important;
+        }
+        .product-pick-modal .ant-pro-query-filter-row .ant-form-item-control-input,
+        .product-pick-modal .ant-pro-query-filter .ant-select,
+        .product-pick-modal .ant-pro-query-filter .ant-picker {
+          min-width: 0;
+          width: 100%;
+        }
+      `}</style>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        勾选商品后确定写入条件组；筛选项与「商品数据」页保持同步。
+        勾选商品后确定写入条件组；筛选项与列表字段与「商品标签」页对齐（不含商品标签）。
       </Typography.Paragraph>
       <ProTable<ProductPickItem>
         rowKey="id"
         size="small"
         columns={columns}
-        search={listSearchProps}
+        search={{
+          ...listSearchProps,
+          labelWidth: 88,
+          span: 8,
+          defaultColsNumber: 6,
+          defaultCollapsed: true,
+          collapseRender: (collapsed) => (
+            <span style={{ whiteSpace: 'nowrap' }}>{collapsed ? '展开' : '收起'}</span>
+          ),
+        }}
         pagination={{ ...listPagination, defaultPageSize: 10 }}
-        scroll={{ y: 280 }}
+        scroll={{ x: 980, y: 300 }}
         toolBarRender={false}
         options={false}
         tableAlertRender={false}

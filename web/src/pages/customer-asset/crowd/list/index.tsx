@@ -15,6 +15,7 @@ import {
   sortByUpdatedDesc,
 } from '@/utils/resourceAccess';
 import { useAllowedCenters } from '@/utils/useAllowedCenters';
+import { displayUserName } from '@/utils/userDisplay';
 
 type CrowdItem = {
   id: string;
@@ -159,11 +160,11 @@ const CrowdList: React.FC = () => {
       title: '人群名称',
       dataIndex: 'name',
       search: false,
-      width: 180,
+      width: 200,
       ellipsis: true,
       render: (_, row) =>
         row.calcStatus === 'calculating' ? (
-          <span style={{ whiteSpace: 'nowrap' }}>
+          <span title={row.name}>
             {row.name}
             {row.type === '临时人群' ? (
               <Tag color="orange" style={{ marginLeft: 6 }}>
@@ -172,10 +173,7 @@ const CrowdList: React.FC = () => {
             ) : null}
           </span>
         ) : (
-          <a
-            onClick={() => history.push(`/crowd/detail/${row.id}`)}
-            style={{ whiteSpace: 'nowrap' }}
-          >
+          <a title={row.name} onClick={() => history.push(`/crowd/detail/${row.id}`)}>
             {row.name}
             {row.type === '临时人群' ? (
               <Tag color="orange" style={{ marginLeft: 6 }}>
@@ -190,7 +188,6 @@ const CrowdList: React.FC = () => {
       dataIndex: 'type',
       search: false,
       width: 120,
-      ellipsis: true,
     },
     {
       title: '人数',
@@ -225,6 +222,7 @@ const CrowdList: React.FC = () => {
       search: false,
       width: 110,
       ellipsis: true,
+      render: (_, row) => displayUserName(row.creator) || '—',
     },
     {
       title: '更新时间',

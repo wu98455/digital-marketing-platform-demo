@@ -9,11 +9,11 @@ type Props = {
 
 /** 标题 + 注释图标（悬停/点击看说明，不占页面顶栏） */
 const TitleWithTip: React.FC<Props> = ({ title, tip }) => (
-  <Space size={6}>
+  <Space size={4} style={{ whiteSpace: 'nowrap', marginInlineEnd: 4 }}>
     <span>{title}</span>
     <Tooltip title={tip} placement="topLeft">
       <QuestionCircleOutlined
-        style={{ color: 'rgba(0,0,0,0.45)', cursor: 'help', fontSize: 14 }}
+        style={{ color: 'rgba(0,0,0,0.45)', cursor: 'help', fontSize: 14, flexShrink: 0 }}
       />
     </Tooltip>
   </Space>

@@ -5,6 +5,7 @@ import { Modal, message } from 'antd';
 import React, { useRef } from 'react';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 
+import { displayUserName } from '@/utils/userDisplay';
 type TaskItem = {
   id: string;
   tagName: string;
@@ -54,7 +55,7 @@ const ProductTaggingTaskPage: React.FC = () => {
     },
     { title: '执行开始时间', dataIndex: 'startAt', search: false },
     { title: '导入批次', dataIndex: 'batchNo', search: false, render: (v) => v || '--' },
-    { title: '创建人', dataIndex: 'creator', search: false },
+    { title: '创建人', dataIndex: 'creator', search: false, render: (_, row) => displayUserName(row.creator) || '—' },
     {
       title: '操作',
       valueType: 'option',

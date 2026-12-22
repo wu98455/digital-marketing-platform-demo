@@ -1,7 +1,7 @@
-/** 画布「测试执行」：静态校验 + 干跑人数预估（不改活动状态、不真实触达） */
+/** 画布「测试运行」：静态校验 + 干跑人数预估（不改活动状态、不真实触达） */
 
 import { getPointsMax } from '@/utils/pointsConfigStore';
-import { isWecomNode, validateMultiReachNames } from './canvasReach';
+import { validateMultiReachNames } from './canvasReach';
 
 export type CanvasNodeLike = {
   id: string;
@@ -51,28 +51,64 @@ function isJudge(n: CanvasNodeLike) {
 }
 
 function isAudience(n: CanvasNodeLike) {
-  return n.type === '人群' || n.name === '选人';
+  return n.type === '人群' || n.name === '选人' || n.name === '营销历史';
+}
+
+function isPickAudience(n: CanvasNodeLike) {
+  return n.name === '选人' || (n.type === '人群' && n.name !== '营销历史');
+}
+
+function hasMarketingHistoryCondition(meta?: Record<string, string>) {
+  try {
+    const raw = meta?.mhConfigJson;
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as {
+      slots?: { key?: string; activityIds?: string[]; lastJoinTime?: unknown; joinCount?: Record<string, unknown> }[];
+    };
+    const slots = parsed?.slots || [];
+    return slots.some((s) => {
+      if (s.key === 'activities') return !!(s.activityIds && s.activityIds.length);
+      if (s.key === 'lastJoin') return !!s.lastJoinTime;
+      if (s.key === 'joinCount') {
+        const c = s.joinCount || {};
+        if (!c.recentAmount || !c.op) return false;
+        if (c.op === 'BETWEEN') return c.min != null && c.max != null;
+        return c.value != null;
+      }
+      return false;
+    });
+  } catch {
+    return false;
+  }
 }
 
 function isCoupon(n: CanvasNodeLike) {
-  return n.name === '小程序发券' || n.name === '发优惠券';
+  return n.name === '小程序发券';
 }
 
 function isReach(n: CanvasNodeLike) {
   return (
     n.name === '发短信' ||
-    isWecomNode(n.name) ||
     isCoupon(n) ||
-    n.name === '加积分'
+    n.name === '加积分' ||
+    n.name === '充值' ||
+    n.name === '订阅消息推送'
   );
 }
 
-function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
+function validateNodeConfig(node: CanvasNodeLike, companyId?: string): TestIssue[] {
   const issues: TestIssue[] = [];
   const push = (level: 'error' | 'warning', text: string) =>
     issues.push({ level, nodeId: node.id, text: `「${node.name}」${text}` });
 
-  if (isAudience(node)) {
+  if (node.name === '营销历史') {
+    if (!String(node.meta?.audienceNodeName || '').trim()) {
+      push('error', '未填写节点名称');
+    }
+    if (!hasMarketingHistoryCondition(node.meta)) {
+      push('error', '未配置有效的营销历史条件');
+    }
+  } else if (isPickAudience(node)) {
     if (!String(node.meta?.audienceNodeName || '').trim()) {
       push('error', '未填写节点名称');
     }
@@ -115,7 +151,7 @@ function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
 
   if (node.name === '排除') {
     if (!node.meta?.setOpBaseId || !String(node.meta?.setOpExcludeIds || '').trim()) {
-      push('error', '请配置「从谁排除谁」（最多 2 个选人）');
+      push('error', '请配置「从谁排除谁」（最多 2 个目标人群节点）');
     }
   }
   if (node.name === '合并' || node.name === '交集') {
@@ -123,7 +159,7 @@ function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (ids.length < 2) push('error', '请将至少 2 个选人连入本节点');
+    if (ids.length < 2) push('error', '请将至少 2 个目标人群节点连入本节点');
   }
 
   if (node.name === '发短信') {
@@ -132,21 +168,7 @@ function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
     }
     const maxSend = Number(node.meta?.smsMaxSend || '1');
     if (!Number.isFinite(maxSend) || maxSend < 1 || maxSend > 10) {
-      push('error', '发送次数须为 1～10 的整数');
-    }
-  }
-
-  if (isWecomNode(node.name)) {
-    const msgType = node.meta?.wecomMsgType || 'text';
-    if (msgType === 'miniprogram') {
-      if (!String(node.meta?.wecomMpTitle || '').trim()) {
-        push('error', '未填写小程序卡片标题');
-      }
-      if (!String(node.meta?.wecomMpPath || '').trim()) {
-        push('error', '未填写小程序路径');
-      }
-    } else if (!String(node.meta?.wecomContent || '').trim()) {
-      push('error', '未填写企微消息内容');
+      push('error', '失败重发上限须为 1～10 的整数');
     }
   }
 
@@ -156,11 +178,20 @@ function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
     if (!Number.isFinite(n) || n < 1) push('error', '发券张数需至少为 1');
   }
 
-  if (node.name === '加积分') {
+  if (node.name === '加积分' || node.name === '充值') {
+    const isRecharge = node.name === '充值';
     const n = Number(node.meta?.points);
-    const max = getPointsMax();
-    if (!Number.isFinite(n) || n < 1) push('error', '积分数量需至少为 1');
-    else if (n > max) push('error', `积分数量不能超过上限 ${max}`);
+    const max = getPointsMax(companyId);
+    if (!Number.isFinite(n) || n < 1) {
+      push('error', isRecharge ? '充值优品值需至少为 1' : '积分数量需至少为 1');
+    } else if (max != null && n > max) {
+      push('error', `${isRecharge ? '充值优品值' : '积分数量'}不能超过上限 ${max}`);
+    }
+  }
+
+  if (node.name === '订阅消息推送') {
+    if (!String(node.meta?.subscribePlatform || '').trim()) push('error', '未选择平台');
+    if (!String(node.meta?.subscribeTemplateId || '').trim()) push('error', '未选择消息模板');
   }
 
   if (node.name === '随机抽取') {
@@ -183,6 +214,11 @@ function validateNodeConfig(node: CanvasNodeLike): TestIssue[] {
         push('error', '请连接至少 2 路上游并设置排重优先级');
       } else if (rows.some((r: any) => !String(r?.outputName || '').trim())) {
         push('error', '请填写输出显示名称');
+      } else {
+        const names = rows.map((r: any) => String(r?.outputName || '').trim());
+        if (new Set(names).size !== names.length) {
+          push('error', '输出显示名称不可重复');
+        }
       }
     } catch {
       push('error', '排重优先级配置无效');
@@ -251,6 +287,7 @@ function reachableFrom(
 export function validateCanvasTest(
   nodes: CanvasNodeLike[],
   edges: CanvasEdgeLike[],
+  companyId?: string,
 ): { errors: TestIssue[]; warnings: TestIssue[] } {
   const errors: TestIssue[] = [];
   const warnings: TestIssue[] = [];
@@ -260,7 +297,7 @@ export function validateCanvasTest(
 
   if (!start) errors.push({ level: 'error', text: '缺少「开始」节点' });
   if (!end) errors.push({ level: 'error', text: '缺少「结束」节点' });
-  if (!audience) errors.push({ level: 'error', text: '缺少「选人」节点' });
+  if (!audience) errors.push({ level: 'error', text: '缺少目标人群节点（选人 / 营销历史）' });
 
   const pickNames = new Map<string, string>();
   nodes.filter(isAudience).forEach((n) => {
@@ -270,7 +307,7 @@ export function validateCanvasTest(
       errors.push({
         level: 'error',
         nodeId: n.id,
-        text: `选人节点名称「${name}」重复`,
+        text: `目标人群节点名称「${name}」重复`,
       });
     } else {
       pickNames.set(name, n.id);
@@ -295,7 +332,7 @@ export function validateCanvasTest(
   }
 
   nodes.forEach((n) => {
-    validateNodeConfig(n).forEach((issue) => {
+    validateNodeConfig(n, companyId).forEach((issue) => {
       if (issue.level === 'error') errors.push(issue);
       else warnings.push(issue);
     });
@@ -353,7 +390,7 @@ export function validateCanvasTest(
   });
 
   if (!nodes.some(isReach)) {
-    warnings.push({ level: 'warning', text: '画布尚无触达节点（短信 / 企微 / 发券 / 加积分）' });
+    warnings.push({ level: 'warning', text: '画布尚无触达节点（短信 / 发券 / 加积分 / 充值 / 订阅消息推送）' });
   }
 
   return { errors, warnings };
@@ -367,7 +404,14 @@ function seedAudienceCount(
   crowds: CrowdOpt[],
   tags: TagOpt[],
 ): { count: number; note: string } {
-  if (!node) return { count: 0, note: '未选人' };
+  if (!node) return { count: 0, note: '无目标人群节点' };
+  if (node.name === '营销历史') {
+    const n = (node.meta?.mhConfigJson || '').length;
+    return {
+      count: Math.max(1200, 18000 - Math.min(8000, n * 3)),
+      note: '营销历史条件（演示估数）',
+    };
+  }
   const source = node.meta?.audienceSource || 'crowd';
   if (source === 'crowd') {
     const c = crowds.find((x) => x.id === node.meta?.crowdId);
@@ -457,7 +501,7 @@ export function simulateTestRun(
 
     if (node.type === '开始') {
       count = 0;
-      note = '旅程入口，人数从下游「选人」起算';
+      note = '旅程入口，人数从下游目标人群节点起算';
     } else if (isAudience(node)) {
       const seed = seedAudienceCount(node, crowds, tags);
       count = seed.count;
@@ -510,7 +554,7 @@ export function simulateTestRun(
         0,
       );
       count = Math.max(0, Math.round(sum * 0.78));
-      note = `并集演示（${ids.length} 个选人）`;
+      note = `并集演示（${ids.length} 个目标人群节点）`;
     } else if (node.name === '交集') {
       const ids = String(node.meta?.setOpSourceIds || '')
         .split(',')
@@ -519,7 +563,7 @@ export function simulateTestRun(
       const sizes = ids.map((id) => seedAudienceCount(byId.get(id), crowds, tags).count);
       const min = sizes.length ? Math.min(...sizes) : 0;
       count = Math.max(0, Math.round(min * 0.42));
-      note = `交集演示（${ids.length} 个选人）`;
+      note = `交集演示（${ids.length} 个目标人群节点）`;
     } else if (node.name === '随机抽取') {
       const mode = node.meta?.sampleMode || 'count';
       if (mode === 'ratio') {
@@ -602,8 +646,9 @@ export function runCanvasTest(
   edges: CanvasEdgeLike[],
   crowds: CrowdOpt[],
   tags: TagOpt[],
+  companyId?: string,
 ): TestRunResult {
-  const { errors, warnings } = validateCanvasTest(nodes, edges);
+  const { errors, warnings } = validateCanvasTest(nodes, edges, companyId);
   const ok = errors.length === 0;
   const steps = ok ? simulateTestRun(nodes, edges, crowds, tags) : [];
   let summary: string;

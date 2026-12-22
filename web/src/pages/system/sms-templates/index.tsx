@@ -15,23 +15,30 @@ import {
   Button,
   Checkbox,
   Drawer,
-  Input,
   Modal,
   Select,
   Space,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
+import { QuestionCircleOutlined } from '@ant-design/icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
-import type { SmsApproveStatus, SmsSignature, SmsTemplate } from '@/utils/smsTemplateStore';
+import type { SmsSignature, SmsTemplate } from '@/utils/smsTemplateStore';
 import {
   buildSmsPreviewText,
+  buildTemplateTestResult,
   calcSmsBilling,
+  contentHasLink,
+  getSmsTemplates,
+  isValidChannelCode,
   isValidCnMobile,
+  isValidSmsLink,
+  normalizeChannelCode,
 } from '@/utils/smsTemplateStore';
 
 const SMS_BILLING_TIPS = [
@@ -68,14 +75,13 @@ const SmsBillingTip: React.FC<{ chars: number; segments: number; showCount?: boo
 type TemplateRow = SmsTemplate & { signatureName?: string; preview?: string };
 
 const PAGE_TIP =
-  '审批通过的模板可在营销画布「发短信」节点中选用。短信签名在本页「签名」里维护。';
+  '只有测试「已通过」的模板才能在营销活动「发短信」节点中选用。短信签名在本页「签名」里维护。';
 
 const TPL_STATUS_ENUM = {
   全部: { text: '全部' },
-  草稿: { text: '草稿' },
-  审核中: { text: '审核中' },
+  测试中: { text: '测试中' },
   已通过: { text: '已通过' },
-  审核失败: { text: '审核失败' },
+  已驳回: { text: '已驳回' },
 };
 
 const SIG_STATUS_ENUM = {
@@ -88,10 +94,24 @@ const SIG_STATUS_ENUM = {
 
 const statusColor = (s?: string) => {
   if (s === '已通过') return 'success';
-  if (s === '待审批' || s === '审核中') return 'processing';
-  if (s === '已驳回' || s === '审核失败') return 'error';
+  if (s === '待审批' || s === '测试中') return 'processing';
+  if (s === '已驳回') return 'error';
   return 'default';
 };
+
+const TemplateStatusTag: React.FC<{ status?: string }> = ({ status }) => (
+  <Tag color={statusColor(status)}>{status || '—'}</Tag>
+);
+
+/** 「测试状态」表头右侧问号：说明只有测试已通过才可用于营销活动 */
+const TplStatusTitle: React.FC = () => (
+  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+    测试状态
+    <Tooltip title="只有测试「已通过」的模板才能在营销活动中使用">
+      <QuestionCircleOutlined style={{ color: 'rgba(0,0,0,0.45)', cursor: 'help' }} />
+    </Tooltip>
+  </span>
+);
 
 async function api<T = any>(
   url: string,
@@ -119,10 +139,11 @@ const SmsTemplatesPage: React.FC = () => {
   const actor = String((initialState?.currentUser as any)?.username || 'demo');
 
   const tplActionRef = useRef<ActionType | null>(null);
+  /** 模板列表当前页 / 每页条数：用于「序号」跨页连续编号 */
+  const pageMetaRef = useRef({ current: 1, pageSize: 10 });
   const sigActionRef = useRef<ActionType | null>(null);
   const tplFormRef = useRef<ProFormInstance | undefined>(undefined);
   const sigFormRef = useRef<ProFormInstance | undefined>(undefined);
-  const tplSubmitRef = useRef(false);
   const sigSubmitRef = useRef(false);
 
   const [tab, setTab] = useState('templates');
@@ -138,10 +159,9 @@ const SmsTemplatesPage: React.FC = () => {
   const [previewSig, setPreviewSig] = useState('重庆旅游云');
   const [previewContent, setPreviewContent] = useState('');
   const [previewUnsub, setPreviewUnsub] = useState(true);
-  const [testOpen, setTestOpen] = useState(false);
-  const [testTarget, setTestTarget] = useState<TemplateRow | null>(null);
-  const [testPhone, setTestPhone] = useState('');
-  const [testSending, setTestSending] = useState(false);
+  const [previewLink, setPreviewLink] = useState('');
+  const [previewCode, setPreviewCode] = useState('');
+  const [linkEnabled, setLinkEnabled] = useState(false);
   const [sigPendingApprove, setSigPendingApprove] = useState(false);
 
   const loadApprovers = useCallback(async () => {
@@ -165,56 +185,19 @@ const SmsTemplatesPage: React.FC = () => {
   }, [loadApprovers, loadApprovedSigs]);
 
   const previewText = useMemo(
-    () => buildSmsPreviewText(previewContent, previewSig, previewUnsub),
-    [previewContent, previewSig, previewUnsub],
+    () =>
+      buildSmsPreviewText(
+        previewContent,
+        previewSig,
+        previewUnsub,
+        linkEnabled ? previewLink : undefined,
+      ),
+    [previewContent, previewSig, previewUnsub, linkEnabled, previewLink],
   );
   const previewBilling = useMemo(
     () => calcSmsBilling(previewText.length),
     [previewText],
   );
-
-  const handleTestSend = async (opts: {
-    phone: string;
-    content: string;
-    templateName?: string;
-    setLoading: (v: boolean) => void;
-  }) => {
-    const phone = opts.phone.trim();
-    if (!isValidCnMobile(phone)) {
-      message.warning('请输入正确的 11 位手机号');
-      return;
-    }
-    if (!opts.content.trim()) {
-      message.warning('请先填写短信正文');
-      return;
-    }
-    opts.setLoading(true);
-    try {
-      const res = await api<{ phone: string; chars: number; segments: number }>(
-        '/api/system/sms-templates/test-send',
-        {
-          method: 'POST',
-          data: {
-            phone,
-            content: opts.content,
-            templateName: opts.templateName,
-            actor,
-          },
-        },
-      );
-      if (res?.success === false) {
-        message.error(res.errorMessage || '测试发送失败');
-        return;
-      }
-      const chars = res.data?.chars ?? opts.content.length;
-      const segments = res.data?.segments ?? calcSmsBilling(opts.content.length).segments;
-      message.success(
-        `已向 ${phone} 测试发送（演示：${chars} 字 / 计费 ${segments} 条）`,
-      );
-    } finally {
-      opts.setLoading(false);
-    }
-  };
 
   const reloadTpl = () => {
     try {
@@ -233,9 +216,11 @@ const SmsTemplatesPage: React.FC = () => {
 
   const openCreateTpl = () => {
     setEditingTpl(null);
-    tplSubmitRef.current = false;
     setPreviewContent('');
     setPreviewUnsub(true);
+    setPreviewLink('');
+    setPreviewCode('');
+    setLinkEnabled(false);
     const first = approvedSigOptions[0];
     if (first) setPreviewSig(first.label.replace(/^【|】$/g, ''));
     setTplOpen(true);
@@ -243,23 +228,19 @@ const SmsTemplatesPage: React.FC = () => {
 
   const openEditTpl = (row: TemplateRow) => {
     setEditingTpl(row);
-    tplSubmitRef.current = false;
     setPreviewContent(row.content || '');
     setPreviewUnsub(!!row.unsubscribeR);
     setPreviewSig(row.signatureName || '重庆旅游云');
+    setPreviewLink(row.linkUrl || '');
+    setPreviewCode(row.channelCode || '');
+    setLinkEnabled(!!row.linkEnabled);
     setTplOpen(true);
-  };
-
-  const openTestModal = (row: TemplateRow) => {
-    setTestTarget(row);
-    setTestPhone('');
-    setTestOpen(true);
   };
 
   const pickApprover = (title: string, content: React.ReactNode, defaultApprover?: string) =>
     new Promise<string | null>((resolve) => {
       if (!approverOptions.length) {
-        message.error('请先在用户管理中配置审批人');
+        message.error('当前组织暂无可选审批人');
         resolve(null);
         return;
       }
@@ -284,47 +265,6 @@ const SmsTemplatesPage: React.FC = () => {
         onCancel: () => resolve(null),
       });
     });
-
-  const runTplAction = async (row: TemplateRow, action: 'submit-approve' | 'delete') => {
-    if (!row?.id) return;
-
-    if (action === 'delete') {
-      Modal.confirm({
-        title: `删除模板「${row.name}」？`,
-        onOk: async () => {
-          const res = await api(`/api/system/sms-templates/${row.id}`, {
-            method: 'DELETE',
-            data: { actor },
-          });
-          if (res.success === false) {
-            message.error(res.errorMessage || '删除失败');
-            return;
-          }
-          message.success('已删除');
-          reloadTpl();
-        },
-      });
-      return;
-    }
-
-    Modal.confirm({
-      title: '提交审核',
-      content: `将模板「${row.name}」提交电信通道自动审核短信内容，确认继续？`,
-      onOk: async () => {
-        const res = await api(`/api/system/sms-templates/${row.id}/submit-approve`, {
-          method: 'POST',
-          data: { actor },
-        });
-        if (res.success === false) {
-          message.error(res.errorMessage || '提交失败');
-          return Promise.reject();
-        }
-        message.success('已提交电信自动审核，请稍后刷新查看结果');
-        reloadTpl();
-        window.setTimeout(() => reloadTpl(), 2800);
-      },
-    });
-  };
 
   const runSigAction = async (
     row: SmsSignature,
@@ -385,10 +325,11 @@ const SmsTemplatesPage: React.FC = () => {
     if (action === 'approve') loadApprovedSigs();
   };
 
-  const saveTemplate = async (values: any, shouldSubmit: boolean) => {
+  const saveTemplate = async (values: any) => {
     const name = String(values?.name || '').trim();
     const content = String(values?.content || '').trim();
     const signatureId = String(values?.signatureId || '').trim();
+    const testPhone = String(values?.testPhone || '').trim();
     if (!name) {
       message.error('请填写模板名称');
       return false;
@@ -397,8 +338,37 @@ const SmsTemplatesPage: React.FC = () => {
       message.error('请填写短信正文');
       return false;
     }
+    if (contentHasLink(content)) {
+      message.error('短信正文不能包含链接，请打开「打开链接」开关单独填写');
+      return false;
+    }
+    const withLink = !!values?.linkEnabled;
+    const linkUrl = withLink ? String(values?.linkUrl || '').trim() : '';
+    const channelCode = withLink ? normalizeChannelCode(values?.channelCode) : '';
+    if (withLink) {
+      if (!linkUrl) {
+        message.error('已打开链接，请填写链接');
+        return false;
+      }
+      if (!isValidSmsLink(linkUrl)) {
+        message.error('链接需以 http:// 或 https:// 开头，且不能含空格');
+        return false;
+      }
+      if (!channelCode) {
+        message.error('已打开链接，请填写渠道码');
+        return false;
+      }
+      if (!isValidChannelCode(channelCode)) {
+        message.error('渠道码为 4–20 位字母、数字、下划线或短横线');
+        return false;
+      }
+    }
     if (!signatureId) {
       message.error('请选择已通过的短信签名');
+      return false;
+    }
+    if (!isValidCnMobile(testPhone)) {
+      message.error('请填写正确的 11 位测试手机号');
       return false;
     }
     if (!approvedSigOptions.length) {
@@ -413,8 +383,11 @@ const SmsTemplatesPage: React.FC = () => {
       signatureId,
       content,
       unsubscribeR: !!values.unsubscribeR,
+      linkEnabled: withLink,
+      linkUrl: linkUrl || undefined,
+      channelCode: channelCode || undefined,
+      testPhone,
       actor,
-      submit: !editingTpl && shouldSubmit,
     };
 
     const res = editingTpl
@@ -422,29 +395,71 @@ const SmsTemplatesPage: React.FC = () => {
       : await api('/api/system/sms-templates', { method: 'POST', data: payload });
 
     if (res.success === false) {
-      message.error(res.errorMessage || '保存失败');
+      message.error(res.errorMessage || '提交测试失败');
       return false;
     }
 
-    if (editingTpl && shouldSubmit) {
-      const sub = await api(`/api/system/sms-templates/${editingTpl.id}/submit-approve`, {
-        method: 'POST',
-        data: { actor },
-      });
-      if (sub.success === false) {
-        message.error(sub.errorMessage || '提交审核失败');
-        reloadTpl();
-        return false;
-      }
-    }
-
-    message.success(shouldSubmit ? '已提交电信自动审核' : '已保存');
+    message.success(`已向 ${testPhone} 试发，测试结果稍后刷新查看`);
     setTplOpen(false);
     setEditingTpl(null);
     reloadTpl();
-    if (shouldSubmit) window.setTimeout(() => reloadTpl(), 2800);
+    window.setTimeout(() => reloadTpl(), 2600);
     return true;
   };
+
+  /** 删除模板：任何状态都可删，先查占用情况再弹二次确认 */
+  const handleDeleteTpl = useCallback(async (row: TemplateRow) => {
+    if (!row?.id) return;
+    const usageRes = await api<Array<{ id?: string; name?: string; status?: string }>>(
+      `/api/system/sms-templates/${row.id}/usage`,
+    );
+    const used = Array.isArray(usageRes?.data) ? usageRes.data : [];
+
+    Modal.confirm({
+      title: `删除模板「${row.name}」？`,
+      okText: '确认删除',
+      okButtonProps: { danger: true },
+      width: 460,
+      content: (
+        <div>
+          {used.length ? (
+            <Typography.Paragraph style={{ marginBottom: 8 }}>
+              <span style={{ color: '#ff4d4f', fontWeight: 500 }}>
+                该模板正被 {used.length} 个营销活动的「发短信」节点使用：
+              </span>
+              <br />
+              <span style={{ color: 'rgba(0,0,0,0.85)' }}>
+                {used.map((a) => a.name || a.id).join('、')}
+              </span>
+              <br />
+              <span style={{ color: 'rgba(0,0,0,0.65)' }}>
+                删除后这些活动的短信节点将无法继续发送，需要重新选择模板。
+              </span>
+            </Typography.Paragraph>
+          ) : (
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+              当前没有营销活动使用该模板。
+            </Typography.Paragraph>
+          )}
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            删除后不可恢复，确定删除吗？
+          </Typography.Paragraph>
+        </div>
+      ),
+      onOk: async () => {
+        const res = await api(`/api/system/sms-templates/${row.id}`, {
+          method: 'DELETE',
+          data: { actor },
+        });
+        if (res.success === false) {
+          message.error(res.errorMessage || '删除失败');
+          return;
+        }
+        message.success('已删除');
+        reloadTpl();
+      },
+    });
+  }, [actor]);
 
   const saveSignature = async (values: any, shouldSubmit: boolean) => {
     const name = String(values?.name || '').trim();
@@ -496,23 +511,21 @@ const SmsTemplatesPage: React.FC = () => {
   const tplColumns: ProColumns<TemplateRow>[] = useMemo(
     () => [
       {
+        title: '序号',
+        dataIndex: 'index',
+        search: false,
+        fixed: 'left',
+        width: 64,
+        render: (_, __, index) =>
+          (pageMetaRef.current.current - 1) * pageMetaRef.current.pageSize + index + 1,
+      },
+      {
         title: '名称',
         dataIndex: 'name',
         width: 140,
         ellipsis: true,
         fieldProps: { placeholder: '名称/内容' },
         render: (_, row) => row?.name || '—',
-      },
-      {
-        title: '状态',
-        dataIndex: 'status',
-        valueType: 'select',
-        valueEnum: TPL_STATUS_ENUM,
-        initialValue: '全部',
-        width: 96,
-        render: (_, row) => (
-          <Tag color={statusColor(row?.status)}>{row?.status || '—'}</Tag>
-        ),
       },
       {
         title: '类型',
@@ -531,7 +544,8 @@ const SmsTemplatesPage: React.FC = () => {
         title: '签名',
         dataIndex: 'signatureName',
         search: false,
-        width: 140,
+        /** 放宽到 200，保证「【重庆旅游云信息科技】」这类长签名一行显示 */
+        width: 200,
         ellipsis: true,
         render: (_, row) => (row?.signatureName ? `【${row.signatureName}】` : '—'),
       },
@@ -539,39 +553,82 @@ const SmsTemplatesPage: React.FC = () => {
         title: '正文摘要',
         dataIndex: 'preview',
         search: false,
-        ellipsis: true,
         width: 320,
-        render: (_, row) => row?.preview || row?.content || '—',
+        /** 单行 + 省略号；悬停 tooltip 看完整摘要（样式见 global.less .sms-tpl-summary） */
+        render: (_, row) => {
+          const text = row?.preview || row?.content || '—';
+          return (
+            <Tooltip title={text} placement="topLeft">
+              <span className="sms-tpl-summary">{text}</span>
+            </Tooltip>
+          );
+        },
       },
       {
-        title: '更新时间',
-        dataIndex: 'updatedAt',
+        title: <TplStatusTitle />,
+        dataIndex: 'status',
+        valueType: 'select',
+        valueEnum: TPL_STATUS_ENUM,
+        initialValue: '全部',
+        width: 112,
+        render: (_, row) => <TemplateStatusTag status={row?.status} />,
+      },
+      {
+        title: '测试结果',
+        dataIndex: 'testResult',
+        search: false,
+        width: 280,
+        render: (_, row) => {
+          const result = buildTemplateTestResult(row?.status, row?.testResult);
+          if (!result) return '—';
+          return (
+            <Tooltip title={result} placement="topLeft">
+              <span
+                className="sms-tpl-summary"
+                style={{ color: row?.status === '已驳回' ? '#ff4d4f' : undefined }}
+              >
+                {result}
+              </span>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        title: '测试手机号',
+        dataIndex: 'testPhone',
+        search: false,
+        width: 130,
+        render: (_, row) => row?.testPhone || '—',
+      },
+      {
+        title: '测试时间',
+        dataIndex: 'testedAt',
         search: false,
         width: 168,
-        render: (_, row) => row?.updatedAt || '—',
+        render: (_, row) => row?.testedAt || '—',
+      },
+      {
+        title: '创建时间',
+        dataIndex: 'createdAt',
+        search: false,
+        width: 168,
+        render: (_, row) => row?.createdAt || '—',
       },
       {
         title: '操作',
         valueType: 'option',
-        width: 220,
+        width: 150,
         fixed: 'right',
         render: (_, row) => {
           if (!row) return null;
-          const editable = row.status === '草稿' || row.status === '审核失败';
-          const canTest = row.status === '已通过';
+          // 测试中 / 已通过只读；已驳回可编辑后重新提交测试
+          const editable = canWrite && row.status === '已驳回';
           return (
             <Space wrap size={8}>
               <a onClick={() => setViewTpl(row)}>查看</a>
-              {canTest ? <a onClick={() => openTestModal(row)}>测试</a> : null}
-              {canWrite && editable ? <a onClick={() => openEditTpl(row)}>编辑</a> : null}
-              {canWrite && editable ? (
-                <a onClick={() => runTplAction(row, 'submit-approve')}>提交审核</a>
-              ) : null}
-              {canWrite && editable ? (
-                <a
-                  style={{ color: '#ff4d4f' }}
-                  onClick={() => runTplAction(row, 'delete')}
-                >
+              {editable ? <a onClick={() => openEditTpl(row)}>编辑</a> : null}
+              {canWrite ? (
+                <a style={{ color: '#ff4d4f' }} onClick={() => handleDeleteTpl(row)}>
                   删除
                 </a>
               ) : null}
@@ -580,7 +637,7 @@ const SmsTemplatesPage: React.FC = () => {
         },
       },
     ],
-    [actor, canWrite],
+    [canWrite, handleDeleteTpl],
   );
 
   const sigColumns: ProColumns<SmsSignature>[] = useMemo(
@@ -724,38 +781,50 @@ const SmsTemplatesPage: React.FC = () => {
             key: 'templates',
             label: '模板',
             children: (
-              <ProTable<TemplateRow>
-                actionRef={tplActionRef}
-                rowKey={(r) => r?.id || String(Math.random())}
-                columns={tplColumns}
-                search={listSearchProps}
-                pagination={listPagination}
-                scroll={{ x: 1200 }}
-                params={{ currentUser: actor }}
-                toolBarRender={() =>
-                  canWrite
-                    ? [
-                        <Button key="add" type="primary" onClick={openCreateTpl}>
-                          新建模板
-                        </Button>,
-                      ]
-                    : []
-                }
-                request={async (params) => {
-                  const res = await api('/api/system/sms-templates', {
-                    params: {
-                      ...params,
-                      currentUser: actor,
-                    },
-                  });
-                  const data = Array.isArray(res?.data) ? res.data : [];
-                  return {
-                    data,
-                    total: Number(res?.total) || data.length,
-                    success: res?.success !== false,
-                  };
-                }}
-              />
+              <>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message="只有测试「已通过」的模板才能在营销活动中使用；「测试中」「已驳回」的模板不可选用。"
+                />
+                <ProTable<TemplateRow>
+                  actionRef={tplActionRef}
+                  rowKey={(r) => r?.id || String(Math.random())}
+                  columns={tplColumns}
+                  search={listSearchProps}
+                  pagination={listPagination}
+                  scroll={{ x: 1780 }}
+                  params={{ currentUser: actor }}
+                  toolBarRender={() =>
+                    canWrite
+                      ? [
+                          <Button key="add" type="primary" onClick={openCreateTpl}>
+                            新建模板
+                          </Button>,
+                        ]
+                      : []
+                  }
+                  request={async (params) => {
+                    pageMetaRef.current = {
+                      current: Number(params.current) || 1,
+                      pageSize: Number(params.pageSize) || 10,
+                    };
+                    const res = await api('/api/system/sms-templates', {
+                      params: {
+                        ...params,
+                        currentUser: actor,
+                      },
+                    });
+                    const data = Array.isArray(res?.data) ? res.data : [];
+                    return {
+                      data,
+                      total: Number(res?.total) || data.length,
+                      success: res?.success !== false,
+                    };
+                  }}
+                />
+              </>
             ),
           },
           {
@@ -825,12 +894,10 @@ const SmsTemplatesPage: React.FC = () => {
         open={tplOpen}
         onOpenChange={(open) => {
           setTplOpen(open);
-          if (!open) {
-            setEditingTpl(null);
-            tplSubmitRef.current = false;
-          }
+          if (!open) setEditingTpl(null);
         }}
-        modalProps={{ destroyOnHidden: true, width: 760 }}
+        modalProps={{ destroyOnHidden: true, width: 1080, centered: true }}
+        layout="vertical"
         initialValues={
           editingTpl
             ? {
@@ -839,11 +906,16 @@ const SmsTemplatesPage: React.FC = () => {
                 signatureId: editingTpl.signatureId,
                 content: editingTpl.content,
                 unsubscribeR: !!editingTpl.unsubscribeR,
+                linkEnabled: !!editingTpl.linkEnabled,
+                linkUrl: editingTpl.linkUrl,
+                channelCode: editingTpl.channelCode,
+                testPhone: editingTpl.testPhone,
               }
             : {
                 templateType: '营销类',
                 signatureId: approvedSigOptions[0]?.value,
                 unsubscribeR: true,
+                linkEnabled: false,
               }
         }
         submitter={{
@@ -851,41 +923,39 @@ const SmsTemplatesPage: React.FC = () => {
             <Space>
               <Button onClick={() => setTplOpen(false)}>取消</Button>
               {canWrite ? (
-                <Button
-                  onClick={() => {
-                    tplSubmitRef.current = false;
-                    props.submit?.();
-                  }}
-                >
-                  保存
-                </Button>
-              ) : null}
-              {canWrite ? (
-                <Button
-                  type="primary"
-                  onClick={() => {
-                    tplSubmitRef.current = true;
-                    props.submit?.();
-                  }}
-                >
-                  保存并提交审核
+                <Button type="primary" onClick={() => props.submit?.()}>
+                  保存并测试
                 </Button>
               ) : null}
             </Space>
           ),
         }}
-        onFinish={async (values) => saveTemplate(values, tplSubmitRef.current)}
+        onFinish={async (values) => saveTemplate(values)}
       >
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 260px', gap: 16 }}>
-          <div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 300px', gap: 20 }}>
+          <div className="sms-tpl-form-grid">
             <ProFormText
               name="name"
               label="模板名称"
               rules={[
                 { required: true, message: '请填写模板名称' },
                 { max: 30, message: '不超过 30 字' },
+                {
+                  // 名称全局唯一：活动名同口径，编辑时排除自身
+                  validator: async (_, value) => {
+                    const v = String(value || '').trim();
+                    if (!v) return;
+                    const dup = getSmsTemplates().some(
+                      (t) =>
+                        t.id !== editingTpl?.id &&
+                        String(t.name || '').trim().toLowerCase() === v.toLowerCase(),
+                    );
+                    if (dup) throw new Error(`模板名称「${v}」已存在，请换一个名称`);
+                  },
+                },
               ]}
               fieldProps={{ maxLength: 30, showCount: true }}
+              extra="名称不可重复；保存时也会校验一次"
             />
             <ProFormRadio.Group
               name="templateType"
@@ -929,15 +999,50 @@ const SmsTemplatesPage: React.FC = () => {
                 ) : undefined
               }
             />
-            <ProFormTextArea
-              name="content"
-              label="短信正文"
-              rules={[{ required: true, message: '请填写短信正文' }]}
+            <ProFormText
+              name="testPhone"
+              label="测试手机号"
+              rules={[
+                { required: true, message: '请填写测试手机号' },
+                { pattern: /^1[3-9]\d{9}$/, message: '请输入正确的 11 位手机号' },
+              ]}
+              fieldProps={{ maxLength: 11, placeholder: '请输入 11 位手机号' }}
+              extra="模板会试发到该号码，收到且接口无报错才算测试通过"
+            />
+            <div className="sms-tpl-form-full">
+              <ProFormTextArea
+                name="content"
+                label="短信正文"
+                rules={[
+                  { required: true, message: '请填写短信正文' },
+                  {
+                    validator: async (_, value) => {
+                      if (contentHasLink(String(value || ''))) {
+                        throw new Error('正文不能包含链接，请用下方「打开链接」填写');
+                      }
+                    },
+                  },
+                ]}
+                fieldProps={{
+                  rows: 3,
+                  maxLength: 200,
+                  showCount: true,
+                  onChange: (e) => setPreviewContent(e.target.value),
+                }}
+              />
+            </div>
+            <ProFormSwitch
+              name="linkEnabled"
+              label="打开链接"
+              tooltip="打开后必须填写链接和渠道码；链接展示在「拒收请回复 R」之前，正文里不要再写链接"
               fieldProps={{
-                rows: 4,
-                maxLength: 200,
-                showCount: true,
-                onChange: (e) => setPreviewContent(e.target.value),
+                onChange: (v) => {
+                  setLinkEnabled(!!v);
+                  if (!v) {
+                    setPreviewLink('');
+                    setPreviewCode('');
+                  }
+                },
               }}
             />
             <ProFormSwitch
@@ -947,9 +1052,48 @@ const SmsTemplatesPage: React.FC = () => {
                 onChange: (v) => setPreviewUnsub(!!v),
               }}
             />
-            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              提交审核将调用电信接口自动审核短信内容，无需选择审批人。
-            </Typography.Paragraph>
+            {linkEnabled ? (
+              <>
+                <ProFormText
+                  name="linkUrl"
+                  label="链接"
+                  rules={[
+                    { required: true, message: '请填写链接' },
+                    {
+                      validator: async (_, value) => {
+                        const v = String(value || '').trim();
+                        if (!v) return;
+                        if (!isValidSmsLink(v)) {
+                          throw new Error('需以 http:// 或 https:// 开头，且不含空格');
+                        }
+                      },
+                    },
+                  ]}
+                  fieldProps={{
+                    maxLength: 200,
+                    placeholder: 'https://m.cqlyy.com/act/sms',
+                    onChange: (e) => setPreviewLink(e.target.value),
+                  }}
+                />
+                <ProFormText
+                  name="channelCode"
+                  label="渠道码"
+                  tooltip="标识该短信入口来源；营销活动「发短信」节点选用本模板时会只读带入"
+                  rules={[
+                    { required: true, message: '请填写渠道码' },
+                    {
+                      pattern: /^[A-Za-z0-9_-]{4,20}$/,
+                      message: '4–20 位字母、数字、下划线或短横线',
+                    },
+                  ]}
+                  fieldProps={{
+                    maxLength: 20,
+                    placeholder: '如 HY-LINK01',
+                    onChange: (e) => setPreviewCode(e.target.value),
+                  }}
+                />
+              </>
+            ) : null}
           </div>
           <div style={{ height: 'fit-content' }}>
             <div
@@ -961,56 +1105,42 @@ const SmsTemplatesPage: React.FC = () => {
               }}
             >
               <Typography.Text type="secondary">预览</Typography.Text>
-              <div style={{ marginTop: 8, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                {previewText || '（填写正文后预览）'}
+              <div
+                style={{
+                  marginTop: 8,
+                  minHeight: 96,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                }}
+              >
+                {previewText
+                  ? (() => {
+                      const link = linkEnabled ? previewLink.trim() : '';
+                      if (!link || !previewText.includes(link)) return previewText;
+                      const idx = previewText.indexOf(link);
+                      return (
+                        <>
+                          {previewText.slice(0, idx)}
+                          <span style={{ color: '#1677ff' }}>{link}</span>
+                          {previewText.slice(idx + link.length)}
+                        </>
+                      );
+                    })()
+                  : '（填写正文后预览）'}
               </div>
             </div>
+            {linkEnabled ? (
+              <Typography.Paragraph
+                type="secondary"
+                style={{ fontSize: 12, margin: '8px 0 0' }}
+              >
+                链接展示在「拒收请回复 R」之前；渠道码 {previewCode || '—'} 会由营销活动发短信节点只读带入。
+              </Typography.Paragraph>
+            ) : null}
             <SmsBillingTip chars={previewBilling.chars} segments={previewBilling.segments} />
           </div>
         </div>
       </ModalForm>
-
-      <Modal
-        title="测试手机号"
-        open={testOpen}
-        onCancel={() => {
-          setTestOpen(false);
-          setTestTarget(null);
-          setTestPhone('');
-        }}
-        confirmLoading={testSending}
-        okText="测试发送"
-        onOk={async () => {
-          if (!testTarget) return;
-          const preview = buildSmsPreviewText(
-            testTarget.content,
-            testTarget.signatureName || '重庆旅游云',
-            !!testTarget.unsubscribeR,
-          );
-          await handleTestSend({
-            phone: testPhone,
-            content: preview,
-            templateName: testTarget.name,
-            setLoading: setTestSending,
-          });
-          if (isValidCnMobile(testPhone.trim())) {
-            setTestOpen(false);
-            setTestTarget(null);
-            setTestPhone('');
-          }
-        }}
-        destroyOnHidden
-      >
-        <Typography.Paragraph type="secondary">
-          向指定手机号试发模板「{testTarget?.name || ''}」的预览内容（演示，非真实通道）。
-        </Typography.Paragraph>
-        <Input
-          value={testPhone}
-          maxLength={11}
-          placeholder="请输入 11 位手机号"
-          onChange={(e) => setTestPhone(e.target.value.replace(/\D/g, '').slice(0, 11))}
-        />
-      </Modal>
 
       <ModalForm
         title={editingSig ? '编辑短信签名' : '新建短信签名'}
@@ -1106,9 +1236,9 @@ const SmsTemplatesPage: React.FC = () => {
               <div>{viewTpl.name}</div>
             </div>
             <div>
-              <Typography.Text type="secondary">状态</Typography.Text>
+              <Typography.Text type="secondary">测试状态</Typography.Text>
               <div>
-                <Tag color={statusColor(viewTpl.status)}>{viewTpl.status}</Tag>
+                <TemplateStatusTag status={viewTpl.status} />
               </div>
             </div>
             <div>
@@ -1119,12 +1249,39 @@ const SmsTemplatesPage: React.FC = () => {
               <Typography.Text type="secondary">签名</Typography.Text>
               <div>{viewTpl.signatureName ? `【${viewTpl.signatureName}】` : '—'}</div>
             </div>
-            {viewTpl.rejectReason ? (
+            <div>
+              <Typography.Text type="secondary">链接 / 渠道码</Typography.Text>
               <div>
-                <Typography.Text type="secondary">失败原因</Typography.Text>
-                <div>{viewTpl.rejectReason}</div>
+                {viewTpl.linkEnabled && viewTpl.linkUrl ? (
+                  <>
+                    <div style={{ wordBreak: 'break-all' }}>{viewTpl.linkUrl}</div>
+                    <div style={{ color: 'rgba(0,0,0,0.65)' }}>
+                      渠道码：{viewTpl.channelCode || '—'}
+                    </div>
+                  </>
+                ) : (
+                  '未开启链接'
+                )}
               </div>
-            ) : null}
+            </div>
+            <div>
+              <Typography.Text type="secondary">测试手机号</Typography.Text>
+              <div>{viewTpl.testPhone || '—'}</div>
+            </div>
+            <div>
+              <Typography.Text type="secondary">测试结果</Typography.Text>
+              <div style={{ color: viewTpl.status === '已驳回' ? '#ff4d4f' : undefined }}>
+                {buildTemplateTestResult(viewTpl.status, viewTpl.testResult) || '—'}
+              </div>
+            </div>
+            <div>
+              <Typography.Text type="secondary">测试时间</Typography.Text>
+              <div>{viewTpl.testedAt || '—'}</div>
+            </div>
+            <div>
+              <Typography.Text type="secondary">创建时间</Typography.Text>
+              <div>{viewTpl.createdAt || '—'}</div>
+            </div>
             {(() => {
               const viewPreview =
                 viewTpl.preview ||
@@ -1132,6 +1289,7 @@ const SmsTemplatesPage: React.FC = () => {
                   viewTpl.content,
                   viewTpl.signatureName || '',
                   !!viewTpl.unsubscribeR,
+                  viewTpl.linkEnabled ? viewTpl.linkUrl : undefined,
                 );
               const viewBilling = calcSmsBilling(viewPreview.length);
               return (
@@ -1151,10 +1309,11 @@ const SmsTemplatesPage: React.FC = () => {
                       {viewPreview}
                     </div>
                   </div>
-                  {viewTpl.status === '已通过' ? (
-                    <Button type="primary" onClick={() => openTestModal(viewTpl)}>
-                      测试发送
-                    </Button>
+                  {viewTpl.testPhone ? (
+                    <Typography.Text type="secondary">
+                      测试短信已发送至 {viewTpl.testPhone}
+                      {viewTpl.status === '已通过' ? '（已收到，内容校验通过）' : ''}
+                    </Typography.Text>
                   ) : null}
                   <SmsBillingTip chars={viewBilling.chars} segments={viewBilling.segments} />
                 </>

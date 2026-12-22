@@ -7,11 +7,12 @@ import CenterTags from '@/components/CenterTags';
 import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import type { AuditLog } from '@/utils/systemAdminStore';
+import { displayUserName } from '@/utils/userDisplay';
 
 function downloadCsv(filename: string, rows: AuditLog[]) {
   const header = ['时间', '操作人', '动作', '平台', '详情'];
   const lines = rows.map((r) =>
-    [r.at, r.actor, r.action, (r.centers || []).join('、'), r.detail || '']
+    [r.at, displayUserName(r.actor), r.action, (r.centers || []).join('、'), r.detail || '']
       .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
       .join(','),
   );
@@ -40,7 +41,7 @@ const SystemAuditPage: React.FC = () => {
       title: '操作人',
       dataIndex: 'actor',
       hideInTable: true,
-      fieldProps: { placeholder: '操作人账号' },
+      fieldProps: { placeholder: '操作人姓名' },
     },
     {
       title: '动作',
@@ -64,7 +65,7 @@ const SystemAuditPage: React.FC = () => {
         创建活动: { text: '创建活动' },
         审批通过: { text: '审批通过' },
         审批驳回: { text: '审批驳回' },
-        正式执行: { text: '正式执行' },
+        正式运行: { text: '正式运行' },
       },
     },
     {
@@ -87,6 +88,7 @@ const SystemAuditPage: React.FC = () => {
       search: false,
       width: '14%',
       ellipsis: true,
+      render: (_, row) => displayUserName(row.actor) || '—',
     },
     {
       title: '时间',

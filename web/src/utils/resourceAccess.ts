@@ -1,6 +1,7 @@
 /**
  * 资源可见性 / 归属：平台数据权限 + 创建人操作边界（人群标签 / 目标人群 / 营销活动等同理）
  */
+import { isSameUser } from './userDisplay';
 
 /** 资源所属平台与当前用户平台权限是否有交集 */
 export function centersIntersect(
@@ -21,7 +22,7 @@ export function centerAllowed(center: string | undefined, allowedCenters: string
 }
 
 export function isResourceOwner(creator: string | undefined, username: string | undefined): boolean {
-  return Boolean(username && creator && creator === username);
+  return isSameUser(creator, username);
 }
 
 /** 更新时间倒序；无更新时间时用创建时间 */

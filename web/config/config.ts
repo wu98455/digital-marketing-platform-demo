@@ -130,7 +130,7 @@ export default defineConfig({
    */
   manifest: {},
   links: [
-    { rel: 'icon', type: 'image/svg+xml', href: `${PUBLIC_PATH}logo.svg` },
+    { rel: 'icon', type: 'image/png', href: `${PUBLIC_PATH}logo.png` },
   ],
   //============== 以下都是max的插件配置 ===============
   /**
@@ -148,7 +148,7 @@ export default defineConfig({
    * @name layout 插件
    * @doc https://umijs.org/docs/max/layout-menu
    */
-  title: '数字营销平台',
+  title: '旅游云数字营销平台',
   layout: {
     locale: true,
     ...defaultSettings,

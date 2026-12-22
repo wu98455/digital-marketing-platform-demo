@@ -24,13 +24,13 @@ export const DEMO_PRODUCT_NAMES = [
 ] as const;
 
 /** 平台（替代「测试平台」） */
-export const DEMO_PLATFORMS = ['惠游重庆', '国企优品', '文旅惠'] as const;
+export const DEMO_PLATFORMS = ['惠游重庆', '国企优品', '文旅荟'] as const;
 
 /** 店铺（替代「测试店铺」） */
 export const DEMO_STORES = ['乐和乐都旗舰店', '金刀峡票务店', '统景温泉店'] as const;
 
 /** 店铺/导入用标签分组 */
-export const DEMO_SHOP_TAG_GROUPS = ['惠游重庆', '国企优品', '文旅惠', '重庆文旅集团大会员'] as const;
+export const DEMO_SHOP_TAG_GROUPS = ['惠游重庆', '国企优品', '文旅荟', '重庆文旅集团大会员'] as const;
 
 /** 店铺标签名 */
 export const DEMO_SHOP_TAG_NAMES = [

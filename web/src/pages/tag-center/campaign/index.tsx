@@ -8,6 +8,7 @@ import {
   TagChips,
   TagLibraryDrawer,
   TagPickerModal,
+  listAllTags,
   remapTagInOverrides,
   removeTagFromOverrides,
   tagKey,
@@ -112,6 +113,13 @@ const CampaignTaggingPage: React.FC = () => {
     if (tagOverrides[row.id]) return tagOverrides[row.id];
     return ensureSeedTagLog('campaign', row.id, row.tags || seedTags(row), 'demo', '2026-07-12 10:00:00');
   };
+
+  /**
+   * 列表「标签」列：完整标签（最近打标在前，预置标签补齐）。
+   * 可视 2 个，其余由 TagChips 汇总成「+N」（仅计数，不提供悬停/点击）。
+   */
+  const getAllTags = (row: CampaignItem): TagItem[] =>
+    listAllTags('campaign', row.id, getTags(row));
 
   const countUsage = (item: TagItem) => {
     const key = tagKey(item);
@@ -219,13 +227,14 @@ const CampaignTaggingPage: React.FC = () => {
       title: '标签',
       dataIndex: 'tags',
       search: false,
-      width: 140,
+      width: 200,
       render: (_, row) => (
         <TagChips
-          tags={getTags(row)}
+          tags={getAllTags(row)}
           catalog={catalog}
-          emptyText="点击打标"
-          onClick={() => openTagPicker([row], 'replace')}
+          maxVisible={2}
+          maxWidth={false}
+          emptyText="暂无标签"
         />
       ),
     },
@@ -278,7 +287,7 @@ const CampaignTaggingPage: React.FC = () => {
             disabled={!selectedRows.length}
             onClick={() => openTagPicker(selectedRows, 'append')}
           >
-            批量打标{selectedRows.length ? `（${selectedRows.length}）` : ''}
+            手动打标{selectedRows.length ? `（${selectedRows.length}）` : ''}
           </Button>,
         ]}
         request={async (params) => {
@@ -358,8 +367,8 @@ const CampaignTaggingPage: React.FC = () => {
         onOpenChange={setPickerOpen}
         title={
           pickerRows.length > 1
-            ? `批量打标 · ${pickerRows.length} 个专题`
-            : `打标签 · ${pickerRows[0]?.name || ''}`
+            ? `手动打标 · ${pickerRows.length} 个专题`
+            : `手动打标 · ${pickerRows[0]?.name || ''}`
         }
         catalog={catalog}
         mode={pickerMode}

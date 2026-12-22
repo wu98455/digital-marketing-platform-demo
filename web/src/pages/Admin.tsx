@@ -29,7 +29,7 @@ const Admin: React.FC = () => {
           }}
         />
         <Typography.Title level={2} style={{ textAlign: 'center' }}>
-          <SmileTwoTone /> 数字营销平台{' '}
+          <SmileTwoTone /> 旅游云数字营销平台{' '}
           <HeartTwoTone twoToneColor="#eb2f96" /> 管理后台
         </Typography.Title>
       </Card>

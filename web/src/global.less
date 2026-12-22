@@ -170,6 +170,12 @@ ol {
   .panel-surface();
 }
 
+/* 列表统一单行展示：标签和文本列不换行，长内容由列 ellipsis / Tooltip 处理 */
+.ant-table-thead > tr > th,
+.ant-table-tbody > tr > td {
+  white-space: nowrap;
+}
+
 /* 表格操作列：文字链接单行横排，避免窄列把汉字竖排折断 */
 .table-op-row {
   display: inline-flex;
@@ -352,6 +358,49 @@ ol {
   }
 }
 
+/**
+ * 全站列表：文本列和标签列保持单行；列配置中的 ellipsis 负责截断与悬停提示。
+ * 需要多行展示的说明区域须在局部组件中单独声明，不在列表全局放开换行。
+ */
+.ant-table-wrapper {
+  .ant-table-thead > tr > th,
+  .ant-table-tbody > tr > td,
+  .ant-table-cell {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ant-table-cell-ellipsis,
+  .ant-table-cell-ellipsis > span {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+
+  .ant-typography-ellipsis,
+  .ant-typography-ellipsis-single-line {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    display: inline-block !important;
+    max-width: 100%;
+    vertical-align: bottom;
+  }
+
+  .ant-tag {
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+  }
+
+  a {
+    white-space: nowrap;
+  }
+}
+
 .role-perm-tree-scroll {
   max-height: min(280px, calc(100vh - 420px));
   overflow: auto;
@@ -386,5 +435,54 @@ ol {
 
   &::-webkit-scrollbar-thumb:hover {
     background: rgba(0, 0, 0, 0.22);
+  }
+}
+
+/* ===== 打标规则 / 按维度筛选：商品标签、活动标签级联的分组标题行 ===== */
+/* 分组标题（预置标签 / 自定义标签）只是视觉分隔：不可点、不显示勾选框 */
+.ant-cascader-menu-item:has(.tag-cascader-section) {
+  padding-block: 6px 2px;
+  cursor: default;
+  background: #fafafa;
+
+  &:hover {
+    background: #fafafa;
+  }
+
+  .ant-cascader-checkbox {
+    display: none;
+  }
+}
+
+.tag-cascader-section {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.45);
+}
+
+/* 短信模板列表「正文摘要」：单行 + 省略号（覆盖上方全站换行规则），悬停由 Tooltip 展示全文 */
+.ant-table-wrapper .ant-table-cell .sms-tpl-summary {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+}
+
+/* 短信模板新建/编辑弹窗：表单两列排布，缩短弹窗高度 */
+.sms-tpl-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+
+  > .ant-form-item {
+    margin-bottom: 14px;
+  }
+
+  .sms-tpl-form-full {
+    grid-column: 1 / -1;
   }
 }

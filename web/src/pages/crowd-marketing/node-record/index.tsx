@@ -20,8 +20,8 @@ type ActivityExecRecord = {
 };
 
 const statusColor: Record<string, string> = {
-  待执行: 'default',
-  执行中: 'processing',
+  待运行: 'default',
+  运行中: 'processing',
   成功: 'success',
   失败: 'error',
   部分成功: 'warning',
@@ -33,15 +33,15 @@ const ActivityExecRecordPage: React.FC = () => {
   const columns: ProColumns<ActivityExecRecord>[] = [
     { title: '活动名称', dataIndex: 'activityName', hideInTable: true },
     {
-      title: '执行状态',
+      title: '运行状态',
       dataIndex: 'statusSearch',
       hideInTable: true,
       valueType: 'select',
       initialValue: '全部',
       valueEnum: {
         全部: { text: '全部' },
-        待执行: { text: '待执行' },
-        执行中: { text: '执行中' },
+        待运行: { text: '待运行' },
+        运行中: { text: '运行中' },
         成功: { text: '成功' },
         失败: { text: '失败' },
         部分成功: { text: '部分成功' },
@@ -88,7 +88,7 @@ const ActivityExecRecordPage: React.FC = () => {
       render: (_, row) => (row.periodic ? <Tag>是</Tag> : <Tag>否</Tag>),
     },
     {
-      title: '执行状态',
+      title: '运行状态',
       dataIndex: 'status',
       search: false,
       width: 100,
@@ -133,7 +133,7 @@ const ActivityExecRecordPage: React.FC = () => {
       width: 100,
       fixed: 'right',
       render: (_, row) => {
-        const canView = ['成功', '失败', '部分成功', '执行中'].includes(row.status);
+        const canView = ['成功', '失败', '部分成功', '运行中'].includes(row.status);
         if (!canView) {
           return <Typography.Text type="secondary">—</Typography.Text>;
         }
@@ -144,7 +144,7 @@ const ActivityExecRecordPage: React.FC = () => {
                 history.push(`/crowd-marketing/node-record/result/${row.id}`)
               }
             >
-              执行结果
+              运行结果
             </a>
           </Space>
         );
@@ -156,7 +156,7 @@ const ActivityExecRecordPage: React.FC = () => {
     <PageContainer title={false}>
       <ProTable<ActivityExecRecord>
         headerTitle={
-          <PageLogicTitle title="活动执行记录（近1个月）" moduleId="node-record" />
+          <PageLogicTitle title="活动运行记录（近1个月）" moduleId="node-record" />
         }
         actionRef={actionRef}
         rowKey="id"

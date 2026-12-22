@@ -158,6 +158,8 @@ const SystemMenusPage: React.FC = () => {
     {
       title: '菜单名称',
       dataIndex: 'name',
+      width: 220,
+      ellipsis: true,
       fieldProps: { placeholder: '菜单名称' },
       render: (_, row) => (
         <span className={styles.menuName}>
@@ -209,6 +211,7 @@ const SystemMenusPage: React.FC = () => {
       dataIndex: 'icon',
       width: 160,
       search: false,
+      ellipsis: true,
       render: (_, row) => row.icon || '-',
     },
     {

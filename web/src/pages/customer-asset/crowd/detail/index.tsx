@@ -9,6 +9,7 @@ import { MARKETING_CENTERS } from '@/utils/centers';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 import { pageHeader } from '@/utils/pageHeader';
 
+import { displayUserName } from '@/utils/userDisplay';
 type CrowdMember = {
   id: string;
   oneId: string;
@@ -203,7 +204,7 @@ const CrowdDetail: React.FC = () => {
           <ProDescriptions.Item label="平台">
             <CenterTags centers={data?.centers || []} />
           </ProDescriptions.Item>
-          <ProDescriptions.Item label="创建人">{data?.creator || '—'}</ProDescriptions.Item>
+          <ProDescriptions.Item label="创建人">{displayUserName(data?.creator) || '—'}</ProDescriptions.Item>
           <ProDescriptions.Item label="创建时间">{data?.createdAt || '—'}</ProDescriptions.Item>
           <ProDescriptions.Item label="更新时间">{data?.updatedAt || data?.createdAt || '—'}</ProDescriptions.Item>
           <ProDescriptions.Item label="来源">{data?.source || '—'}</ProDescriptions.Item>

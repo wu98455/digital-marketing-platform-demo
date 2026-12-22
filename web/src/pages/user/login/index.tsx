@@ -146,8 +146,20 @@ const Login: React.FC = () => {
             minWidth: 280,
             maxWidth: '75vw',
           }}
-          logo={<img alt="logo" src={withPublicPath('logo.svg')} />}
-          title={Settings.title || '数字营销平台'}
+          logo={
+            <img
+              alt="重庆旅游云信息科技有限公司"
+              src={withPublicPath('logo.png')}
+              style={{
+                width: 44,
+                height: 44,
+                objectFit: 'contain',
+                display: 'block',
+                transform: 'translateY(6px)',
+              }}
+            />
+          }
+          title={Settings.title || '旅游云数字营销平台'}
           subTitle={intl.formatMessage({
             id: 'pages.layouts.userLayout.title',
           })}

@@ -7,17 +7,21 @@ import {
 } from '@ant-design/pro-components';
 import { history, request, useParams } from '@umijs/max';
 import { LoadingOutlined } from '@ant-design/icons';
-import { Button, Checkbox, Form, Input, Modal, Space, Table, Tabs, Typography, message } from 'antd';
+import { Button, Form, Input, Modal, Space, Tabs, Typography, message } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PageLogicTitle } from '@/components/ModuleLogic';
-import { useTagCatalog } from '@/components/Tagging';
+import TitleWithTip from '@/components/TitleWithTip';
+import {
+  CUSTOMER_TAG_CATEGORY_FIELD_TIP,
+  isPresetTagGroup,
+  useTagCatalog,
+} from '@/components/Tagging';
 import type { TagRule, TagRuleConditions } from '@/utils/tagRuleTypes';
 import {
   emptyTagRuleConditions,
   estimateCount,
   hasAnyDimCondition,
   normalizeTagRuleConditions,
-  summarizeDimFilters,
 } from '@/utils/tagRuleTypes';
 import { pageHeader } from '@/utils/pageHeader';
 import { remapTagIdentity } from '@/utils/tagFavorites';
@@ -27,24 +31,22 @@ import { describeTagRuleForOperator } from '../components/tagRuleReadable';
 
 type CalcPhase = 'idle' | 'spinning' | 'queued' | 'done';
 
-function buildPreviewSql(centers: string[], conditions: TagRuleConditions) {
-  const dimRows = summarizeDimFilters(conditions);
-  const centerIn = centers.length
-    ? centers.map((c) => `'${c.replace(/'/g, "''")}'`).join(', ')
-    : "''";
-  const dimComments = dimRows.length
-    ? dimRows.map((d) => `  -- [${d.dim}] ${d.summary}`).join('\n')
-    : '  -- （无维度条件）';
-  return [
-    'SELECT DISTINCT one_id',
-    'FROM dwd_member_profile',
-    `WHERE center IN (${centerIn})`,
-    '  AND (',
-    dimComments,
-    '  );',
-    '',
-    '-- 说明：演示 SQL，正式环境由规则引擎生成并走数据中台。',
-  ].join('\n');
+function centersForGroups(conditions: TagRuleConditions, fallback: string[] = []) {
+  const groups = conditions.ruleGroups || [];
+  const selected = groups.flatMap((group) =>
+    group.centers === undefined ? fallback : group.centers,
+  );
+  return Array.from(new Set(selected));
+}
+
+function withGroupCenters(conditions: TagRuleConditions, fallback: string[]): TagRuleConditions {
+  return {
+    ...conditions,
+    ruleGroups: (conditions.ruleGroups || []).map((group) => ({
+      ...group,
+      centers: group.centers === undefined ? [...fallback] : [...group.centers],
+    })),
+  };
 }
 
 const TagCreatePage: React.FC = () => {
@@ -56,8 +58,12 @@ const TagCreatePage: React.FC = () => {
   const { getCatalog, addGroup, renameGroup, deleteGroup, addTag, renameTag } = useTagCatalog();
   const catalog = getCatalog('customer');
   const { options: centerOptions } = useAllowedCenters();
+  /** 预设分类（二次打标 / 手动打标）不在新建标签的可选范围内 */
   const groupOptions = useMemo(
-    () => catalog.map((g) => ({ label: g.group, value: g.group })),
+    () =>
+      catalog
+        .filter((g) => !isPresetTagGroup(g.group))
+        .map((g) => ({ label: g.group, value: g.group })),
     [catalog],
   );
 
@@ -109,26 +115,19 @@ const TagCreatePage: React.FC = () => {
     );
   }, [isEdit, conditions, initialConditions]);
 
-  const sqlRows = useMemo(() => {
-    const dimRows = summarizeDimFilters(conditions);
-    return centers.flatMap((center) =>
-      dimRows.map((d) => ({
-        key: `${center}-${d.dim}`,
-        center,
-        dim: d.dim,
-        summary: d.summary,
-      })),
-    );
-  }, [centers, conditions]);
-
-  const previewSql = useMemo(
-    () => buildPreviewSql(centers, conditions),
-    [centers, conditions],
+  const defaultCenter = centerOptions[0]?.value;
+  const defaultGroupCenters = useMemo(
+    () => (defaultCenter ? [defaultCenter] : []),
+    [defaultCenter],
+  );
+  const effectiveCenters = useMemo(
+    () => centersForGroups(conditions, defaultGroupCenters),
+    [conditions, defaultGroupCenters],
   );
 
   const conditionReadable = useMemo(
-    () => describeTagRuleForOperator(conditions, centers),
-    [centers, conditions],
+    () => describeTagRuleForOperator(conditions, effectiveCenters),
+    [effectiveCenters, conditions],
   );
 
   useEffect(() => {
@@ -148,13 +147,19 @@ const TagCreatePage: React.FC = () => {
       if (hit) {
         setRuleId(hit.id);
         setDescription(hit.description || '');
-        if (hit.centers?.length) setCenters(hit.centers);
+        const legacyCenters = hit.centers?.length
+          ? hit.centers
+          : centerOptions[0]
+            ? [centerOptions[0].value]
+            : [];
+        setCenters(legacyCenters);
         const normalized = normalizeTagRuleConditions(hit.conditions);
-        setConditions(normalized);
-        setInitialConditions(normalized);
+        const migrated = withGroupCenters(normalized, legacyCenters);
+        setConditions(migrated);
+        setInitialConditions(migrated);
       }
     });
-  }, [isEdit, editGroup, editTag]);
+  }, [isEdit, editGroup, editTag, centerOptions]);
 
   useEffect(() => {
     calcTimers.current.forEach((id) => window.clearTimeout(id));
@@ -168,8 +173,23 @@ const TagCreatePage: React.FC = () => {
     setCalcCount(null);
     const tQueue = window.setTimeout(() => setCalcPhase('queued'), 2800);
     const tDone = window.setTimeout(() => {
-      setCalcCount(estimateCount(conditions) * Math.max(1, centers.length));
-      setCalcPhase('done');
+      const fallback = () =>
+        estimateCount(conditions) * Math.max(1, effectiveCenters.length);
+      const previewConditions = withGroupCenters(conditions, defaultGroupCenters);
+      // 走接口按正式规则同口径预估，避免第三步人数与列表「覆盖人数」不一致
+      request<{ data?: { count?: number } }>('/api/tag-center/rules/preview', {
+        method: 'POST',
+        data: {
+          conditions: previewConditions,
+          centers: centersForGroups(previewConditions, defaultGroupCenters),
+        },
+      })
+        .then((res) => {
+          const count = Number(res?.data?.count);
+          setCalcCount(Number.isFinite(count) ? count : fallback());
+        })
+        .catch(() => setCalcCount(fallback()))
+        .finally(() => setCalcPhase('done'));
     }, 5200);
     calcTimers.current = [tQueue, tDone];
     return () => {
@@ -182,9 +202,12 @@ const TagCreatePage: React.FC = () => {
   const saveTagRule = async (formValues?: Record<string, any>) => {
     const finalTagName = String(formValues?.tagName || tagName || '').trim();
     const finalCategory = String(formValues?.category || resolvedCategory || '').trim();
-    const finalCenters = (formValues?.centers as string[])?.length
-      ? (formValues.centers as string[])
-      : centers;
+    const defaultCenter = centerOptions[0]?.value;
+    const savedConditions = withGroupCenters(
+      conditions,
+      defaultCenter ? [defaultCenter] : [],
+    );
+    const finalCenters = centersForGroups(savedConditions);
 
     if (!finalCategory) {
       message.warning('请选择分类');
@@ -198,11 +221,17 @@ const TagCreatePage: React.FC = () => {
       message.error('标签名称已存在，请换一个名称');
       return false;
     }
-    if (!finalCenters.length) {
-      message.warning('请选择平台');
+    if (!finalCenters.length || savedConditions.ruleGroups?.some((group) => !group.centers?.length)) {
+      message.warning('请为每个条件组至少选择一个平台');
       return false;
     }
-    if (!hasAnyDimCondition(conditions)) {
+    if (savedConditions.ruleGroups?.some((group) =>
+      group.centers?.some((center) => !centerOptions.some((option) => option.value === center)),
+    )) {
+      message.warning('条件组包含当前账号无权限的平台，请重新选择');
+      return false;
+    }
+    if (!hasAnyDimCondition(savedConditions)) {
       message.warning('请至少填写一个筛选条件');
       return false;
     }
@@ -247,7 +276,7 @@ const TagCreatePage: React.FC = () => {
               name: ruleName,
               targetTag,
               description: description.trim() || undefined,
-              conditions,
+              conditions: savedConditions,
               centers: finalCenters,
               startCalc: shouldStartCalc,
             },
@@ -269,7 +298,7 @@ const TagCreatePage: React.FC = () => {
             name: ruleName,
             targetTag,
             description: description.trim() || undefined,
-            conditions,
+            conditions: savedConditions,
             centers: finalCenters,
             startCalc: true,
           },
@@ -300,6 +329,10 @@ const TagCreatePage: React.FC = () => {
       message.warning('请先选择要编辑的分类');
       return;
     }
+    if (isPresetTagGroup(category)) {
+      message.warning(`「${category}」为预设分类，不可编辑`);
+      return;
+    }
     setCategoryModal({ mode: 'edit', open: true, name: category });
   };
   const submitCategoryModal = () => {
@@ -309,6 +342,10 @@ const TagCreatePage: React.FC = () => {
       return;
     }
     if (categoryModal.mode === 'add') {
+      if (isPresetTagGroup(name)) {
+        message.error(`「${name}」为预设分类，不可新增`);
+        return;
+      }
       const err = addGroup('customer', name);
       if (err) {
         message.error(err);
@@ -332,7 +369,11 @@ const TagCreatePage: React.FC = () => {
       message.warning('请先选择分类');
       return;
     }
-    const remain = catalog.filter((g) => g.group !== category);
+    if (isPresetTagGroup(category)) {
+      message.warning(`「${category}」为预设分类，不可删除`);
+      return;
+    }
+    const remain = catalog.filter((g) => g.group !== category && !isPresetTagGroup(g.group));
     Modal.confirm({
       title: `删除分类「${category}」？`,
       content: '仅允许删除空分类（无下属标签）。',
@@ -355,15 +396,15 @@ const TagCreatePage: React.FC = () => {
       {...pageHeader({
         title: (
           <PageLogicTitle
-            title={isEdit ? '编辑标签' : '新建标签'}
+            title={isEdit ? '编辑规则标签' : '新建规则标签'}
             moduleId="tag-create"
           />
         ),
         backTo: '/tag-center/list',
         crumbs: [
           { title: '数据打标', path: '/tag-center/list' },
-          { title: '人群标签', path: '/tag-center/list' },
-          { title: isEdit ? '编辑标签' : '新建标签' },
+          { title: '会员标签', path: '/tag-center/list' },
+          { title: isEdit ? '编辑规则标签' : '新建规则标签' },
         ],
       })}
     >
@@ -428,7 +469,6 @@ const TagCreatePage: React.FC = () => {
             category: editGroup || groupOptions[0]?.value,
             tagName: editTag || '',
             description: '',
-            centers: centerOptions[0] ? [centerOptions[0].value] : [],
           }}
           onFinish={async (values) => {
             const cat = String(values.category || category || '').trim();
@@ -445,15 +485,9 @@ const TagCreatePage: React.FC = () => {
               message.error('标签名称已存在，请换一个名称');
               return false;
             }
-            const nextCenters = (values.centers as string[]) || centers;
-            if (!nextCenters?.length) {
-              message.warning('请选择平台');
-              return false;
-            }
             setCategory(cat);
             setTagName(name);
             setDescription(String(values.description || ''));
-            setCenters(nextCenters);
             return true;
           }}
         >
@@ -485,50 +519,20 @@ const TagCreatePage: React.FC = () => {
                 fieldProps={{ value: tagName }}
                 formItemProps={{ style: { display: 'none' } }}
               />
-              <ProFormSelect
-                name="centers"
-                label="平台"
-                options={centerOptions}
-                rules={[{ required: true, message: '请选择平台' }]}
-                width="md"
-                fieldProps={{
-                  mode: 'multiple',
-                  placeholder: centerOptions.length ? '请选择平台（可全选）' : '当前角色未配置平台权限',
-                  value: centers,
-                  onChange: (v: string[]) => setCenters(v || []),
-                  disabled: !centerOptions.length,
-                  maxTagCount: 'responsive',
-                  dropdownRender: (menu) => (
-                    <>
-                      <div style={{ padding: '8px 12px', borderBottom: '1px solid #f0f0f0' }}>
-                        <Checkbox
-                          checked={
-                            !!centerOptions.length && centers.length === centerOptions.length
-                          }
-                          indeterminate={
-                            centers.length > 0 && centers.length < centerOptions.length
-                          }
-                          disabled={!centerOptions.length}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? centerOptions.map((o) => o.value)
-                              : [];
-                            setCenters(next);
-                          }}
-                        >
-                          全部
-                        </Checkbox>
-                      </div>
-                      {menu}
-                    </>
-                  ),
-                }}
-              />
               <div style={{ marginBottom: 24 }}>
                 <div style={{ marginBottom: 8 }}>
-                  <Typography.Text>
-                    分类 <Typography.Text type="danger">*</Typography.Text>
-                  </Typography.Text>
+                  <TitleWithTip
+                    title={
+                      <Typography.Text>
+                        分类 <Typography.Text type="danger">*</Typography.Text>
+                      </Typography.Text>
+                    }
+                    tip={
+                      <div style={{ whiteSpace: 'pre-line', maxWidth: 360 }}>
+                        {CUSTOMER_TAG_CATEGORY_FIELD_TIP}
+                      </div>
+                    }
+                  />
                 </div>
                 <Space wrap align="center">
                   <ProFormSelect
@@ -546,8 +550,23 @@ const TagCreatePage: React.FC = () => {
                   />
                   <Space size={8} wrap={false}>
                     <Button onClick={openAddCategory}>新增分类</Button>
-                    <Button onClick={openEditCategory}>编辑分类</Button>
-                    <Button danger onClick={handleDeleteCategory}>
+                    <Button
+                      onClick={openEditCategory}
+                      disabled={isPresetTagGroup(category)}
+                      title={
+                        isPresetTagGroup(category) ? '预设分类，不可编辑' : undefined
+                      }
+                    >
+                      编辑分类
+                    </Button>
+                    <Button
+                      danger
+                      onClick={handleDeleteCategory}
+                      disabled={isPresetTagGroup(category)}
+                      title={
+                        isPresetTagGroup(category) ? '预设分类，不可删除' : undefined
+                      }
+                    >
                       删除分类
                     </Button>
                   </Space>
@@ -574,19 +593,43 @@ const TagCreatePage: React.FC = () => {
           stepProps={{ description: '按维度筛选人' }}
           style={{ width: '100%', maxWidth: '100%' }}
           onFinish={async () => {
-            if (!centers.length) {
-              message.warning('请先在标签信息中选择平台');
+            if (!centerOptions.length) {
+              message.warning('当前角色未配置可用平台');
               return false;
             }
-            if (!hasAnyDimCondition(conditions)) {
+            const groupScopedConditions = withGroupCenters(
+              conditions,
+              centerOptions[0] ? [centerOptions[0].value] : [],
+            );
+            if (groupScopedConditions.ruleGroups?.some((group) => !group.centers?.length)) {
+              message.warning('请为每个条件组至少选择一个平台');
+              return false;
+            }
+            if (groupScopedConditions.ruleGroups?.some((group) =>
+              group.centers?.some((center) => !centerOptions.some((option) => option.value === center)),
+            )) {
+              message.warning('条件组包含当前账号无权限的平台，请重新选择');
+              return false;
+            }
+            if (!hasAnyDimCondition(groupScopedConditions)) {
               message.warning('请至少填写一个筛选条件');
               return false;
             }
+            setConditions(groupScopedConditions);
+            setCenters(centersForGroups(groupScopedConditions));
             return saveTagRule();
           }}
         >
           <div style={{ width: '100%' }}>
-            <TagRuleConditionsEditor value={conditions} onChange={setConditions} />
+            <TagRuleConditionsEditor
+              value={conditions}
+              onChange={(next) => {
+                setConditions(next);
+                setCenters(centersForGroups(next, defaultGroupCenters));
+              }}
+              groupPlatformOptions={centerOptions}
+              platformSelectionRequired
+            />
           </div>
         </StepsForm.StepForm>
 
@@ -634,7 +677,7 @@ const TagCreatePage: React.FC = () => {
                         type="secondary"
                         style={{ marginTop: 8, marginBottom: 0 }}
                       >
-                        高峰时段可能需要等待数分钟，您也可先关闭本页，稍后在人群标签列表查看进度。
+                        高峰时段可能需要等待数分钟，您也可先关闭本页，稍后在会员标签列表查看进度。
                       </Typography.Paragraph>
                     ) : null}
                   </div>
@@ -650,51 +693,54 @@ const TagCreatePage: React.FC = () => {
                   children: (
                     <div>
                       <Typography.Paragraph style={{ marginBottom: 8 }}>
-                        <Typography.Text strong>适用平台：</Typography.Text>
+                        <Typography.Text strong>平台范围：</Typography.Text>
                         {conditionReadable.centersText}
                       </Typography.Paragraph>
                       <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-                        维度之间：{conditionReadable.dimLogicText}
-                        。同一维度内：条件组之间为「或」，组内各项为「且」。
+                        {conditionReadable.dimLogicText}
+                        。各条件组内的且/或以组内配置为准。
                       </Typography.Paragraph>
                       {!conditionReadable.dims.length ? (
                         <Typography.Text type="secondary">暂无筛选条件</Typography.Text>
                       ) : (
-                        conditionReadable.dims.map((dim) => (
-                          <div
-                            key={dim.dimKey}
-                            style={{
-                              marginBottom: 16,
-                              padding: '12px 14px',
-                              border: '1px solid #f0f0f0',
-                              borderRadius: 8,
-                              background: '#fafafa',
-                            }}
-                          >
-                            <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
-                              {dim.dimLabel}
-                            </Typography.Title>
-                            <Typography.Paragraph
-                              type="secondary"
-                              style={{ marginBottom: 12, fontSize: 12 }}
+                        conditionReadable.dims.map((dim, di) => (
+                          <React.Fragment key={dim.dimKey}>
+                            {di > 0 ? (
+                              <div
+                                style={{
+                                  textAlign: 'center',
+                                  margin: '8px 0 16px',
+                                  color: '#1677ff',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {conditionReadable.dimLogicText.includes('且') ? '且' : '或'}
+                              </div>
+                            ) : null}
+                            <div
+                              style={{
+                                marginBottom: 16,
+                                padding: '12px 14px',
+                                border: '1px solid #f0f0f0',
+                                borderRadius: 8,
+                                background: '#fafafa',
+                              }}
                             >
-                              {dim.betweenGroupsLogic}
-                            </Typography.Paragraph>
-                            {dim.groups.map((g, gi) => (
-                              <div key={`${dim.dimKey}-${g.index}`}>
-                                {gi > 0 ? (
-                                  <div
-                                    style={{
-                                      textAlign: 'center',
-                                      margin: '10px 0',
-                                      color: '#1677ff',
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    或
-                                  </div>
-                                ) : null}
+                              <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 4 }}>
+                                {dim.dimLabel}
+                              </Typography.Title>
+                              <Typography.Paragraph type="secondary" style={{ marginBottom: 8, fontSize: 12 }}>
+                                平台：{dim.centers?.length ? dim.centers.join('、') : '未选择'}
+                              </Typography.Paragraph>
+                              <Typography.Paragraph
+                                type="secondary"
+                                style={{ marginBottom: 12, fontSize: 12 }}
+                              >
+                                {dim.betweenGroupsLogic}
+                              </Typography.Paragraph>
+                              {dim.groups.map((g) => (
                                 <div
+                                  key={`${dim.dimKey}-${g.index}`}
                                   style={{
                                     background: '#fff',
                                     borderRadius: 6,
@@ -702,13 +748,7 @@ const TagCreatePage: React.FC = () => {
                                     border: '1px solid #eee',
                                   }}
                                 >
-                                  <Typography.Text strong>
-                                    条件组 {g.index}
-                                  </Typography.Text>
-                                  <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
-                                    （{g.withinGroupLogic}）
-                                  </Typography.Text>
-                                  <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
+                                  <ul style={{ margin: 0, paddingLeft: 20 }}>
                                     {g.fields.map((f) => (
                                       <li key={`${g.index}-${f.label}`} style={{ marginBottom: 4 }}>
                                         <Typography.Text strong>{f.label}：</Typography.Text>
@@ -717,51 +757,12 @@ const TagCreatePage: React.FC = () => {
                                     ))}
                                   </ul>
                                 </div>
-                              </div>
-                            ))}
-                          </div>
+                              ))}
+                            </div>
+                          </React.Fragment>
                         ))
                       )}
                     </div>
-                  ),
-                },
-                {
-                  key: 'sql',
-                  label: '预览 SQL',
-                  children: (
-                    <>
-                      <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-                        将按平台 + 各维度筛选条件以 SQL 形式访问数据中台（演示为条件摘要与示意
-                        SQL；组内且、组间或）。
-                      </Typography.Paragraph>
-                      <pre
-                        style={{
-                          margin: 0,
-                          marginBottom: 16,
-                          padding: 12,
-                          background: '#0f172a',
-                          color: '#e2e8f0',
-                          borderRadius: 8,
-                          fontSize: 12,
-                          lineHeight: 1.55,
-                          overflow: 'auto',
-                        }}
-                      >
-                        {previewSql}
-                      </pre>
-                      <Table
-                        size="small"
-                        pagination={false}
-                        rowKey="key"
-                        dataSource={sqlRows}
-                        columns={[
-                          { title: '平台', dataIndex: 'center', width: 120 },
-                          { title: '维度', dataIndex: 'dim', width: 160 },
-                          { title: '筛选条件', dataIndex: 'summary', ellipsis: true },
-                        ]}
-                        locale={{ emptyText: '暂无条件摘要' }}
-                      />
-                    </>
                   ),
                 },
               ]}

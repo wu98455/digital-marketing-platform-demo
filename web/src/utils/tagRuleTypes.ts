@@ -1,13 +1,16 @@
 /**
  * 打标规则：七维筛选（已下线「商品与供应商」「联票与策略」）；
- * 字段对齐《全维度打标数据能力对照表》。每维含多组条件：组内且、组间或；多维之间且。
- * product / combo 仍保留在条件结构中，仅兼容历史数据，新建不再展示。
+ * 条件组内可选且 / 或，条件组之间固定为或；product / combo 仅兼容历史数据，新建不再展示。
  */
 
 export type MemberTagInstance = {
   group: string;
   tag: string;
   source: string;
+  /** 命中会员实际所属平台；标签列表平台列据此汇总 */
+  centers?: string[];
+  /** 打标时间（列表/详情按此倒序：最近在前） */
+  taggedAt?: string;
 };
 
 /** 数值/日期比较 */
@@ -18,81 +21,137 @@ export type OpValue = {
   max?: number | string;
 };
 
+/** 相对时间端点：以「现在」为基准，向前或向后推算；选「月」时可填落地日 */
+export type RelativeTimeEndpoint = {
+  direction: 'before' | 'after';
+  amount?: number;
+  unit: 'day' | 'month';
+  /** 单位为月时：第几天（1–31），与两端同步 */
+  dayOfMonth?: number;
+  time: string;
+};
+
+/** 绝对 / 相对时间互斥值 */
+export type DualModeTimeValue = {
+  mode: 'absolute' | 'relative';
+  absoluteRange?: [string, string];
+  relative?: {
+    start: RelativeTimeEndpoint;
+    end: RelativeTimeEndpoint;
+  };
+};
+
+/** 关键字关系查询（AI 助手 / 搜索） */
+export type KeywordQueryValue = {
+  logic: 'AND' | 'OR';
+  keywords: string[];
+};
+
+/**
+ * 主筛选项右侧绑定的「请选择汇总」：key 为汇总项，value 随汇总项类型变化
+ * （数值项为 OpValue，时段多选为 string[]，时间类为 DualModeTimeValue）。
+ */
+export type BoundSummaryValue = {
+  key?: string;
+  value?: OpValue | string[] | DualModeTimeValue;
+};
+
+/** 行为维商品引用（浏览/加购弹窗） */
+export type BehaviorProductRef = {
+  id: string;
+  name: string;
+  [key: string]: unknown;
+};
+
+/** 会员维条件（弹窗扁平清单） */
 export type MemberGroupFields = {
-  phone?: string;
-  /** 会员编号 member_no */
-  memberNo?: string;
-  gender?: string[];
-  customerCompany?: string;
-  buyCompany?: string[];
-  buyType?: string[];
-  firstBuyCompany?: string[];
-  latestBuyCompany?: string[];
-  registrationRange?: [string, string];
-  levelId?: string;
-  /** 下单次数（精确，OpFields） */
-  orderNumber?: OpValue;
-  /** 账户类型（多选） */
-  userType?: string[];
-  /** 年龄（OpFields） */
+  gender?: string;
+  birthday?: {
+    mode: 'month' | 'monthDay';
+    month?: number;
+    monthDay?: string;
+  };
   age?: OpValue;
-  /** DWD 可加：注册渠道 channel_code */
-  regChannelCodes?: string[];
-  /** DWD 可加：录入方式 enter_way */
-  enterWays?: string[];
-  /** DWD 可加：首次登录时间 login_time */
-  firstLoginRange?: [string, string];
-  /** DWD 可加：省市区（身份证派生） */
+  constellations?: string[];
   regionPath?: string[][];
-  /** DWD 可加：生日日期区间 */
+  /** 省会：只选省级行政区，下拉值取 REGION_CASCADE 顶层 */
+  provinces?: string[];
+  registrationRange?: DualModeTimeValue;
+  regChannelCode?: string;
+  regChannelName?: string;
+  memberIdentity?: string[];
+  memberLevels?: string[];
+  hasWecom?: string;
+  /** 会员所属单位/公司（与储值卡维同口径） */
+  memberCompany?: string;
+  storedValueBalance?: OpValue;
+  availablePoints?: OpValue;
+  /** 兼容旧字段 */
+  phone?: string;
+  memberNo?: string;
+  userType?: string[];
+  regChannelCodes?: string[];
   birthDateRange?: [string, string];
 };
 
+/**
+ * 商品维：原「订单」维里的商品组独立成维。
+ * 决定命中哪些商品（商品名称 / ID / 类别 / 分类 / 供应商 / 商品标签 + 类别联动日期）。
+ */
+export type OrderProductGroupFields = {
+  productName?: string[][];
+  /** 商品名称关键字：包含匹配（LIKE %词%） */
+  productNameKeyword?: string;
+  productId?: string[][];
+  productCategory?: string[];
+  productClassify?: string[][];
+  supplierId?: string[];
+  productTags?: string[][];
+  scenicPlayDateRange?: DualModeTimeValue;
+  routePlayDateRange?: DualModeTimeValue;
+  campingPlayDateRange?: DualModeTimeValue;
+  checkInDateRange?: DualModeTimeValue;
+};
+
 export type OrderGroupFields = {
-  ticketOrderPaymentId?: string;
-  orderCode?: string;
-  /** 状态码 01200x */
   orderStatus?: string[];
-  userType?: string;
-  buyTicketPhone?: string;
-  salesMethod?: string;
-  sessionType?: string;
+  createTimeRange?: DualModeTimeValue;
+  payTimeRange?: DualModeTimeValue;
+  refundApplyTimeRange?: DualModeTimeValue;
+  orderSource?: string;
+  thirdPartyPlatforms?: string[];
+  orderAmount?: OpValue;
+  orderAmountAfterRefund?: OpValue;
+  storedValuePayAmount?: OpValue;
+  pointsDeductAmount?: OpValue;
+  orderDiscountAmount?: OpValue;
+  buyQuantity?: OpValue;
+  summaryOrderAmount?: OpValue;
+  summaryOrderAmountAfterRefund?: OpValue;
+  successRefundAmount?: OpValue;
+  avgOrderAmount?: OpValue;
+  avgOrderAmountAfterRefund?: OpValue;
+  maxOrderAmount?: OpValue;
+  maxOrderAmountAfterRefund?: OpValue;
+  firstOrderTimeRange?: DualModeTimeValue;
+  firstPayTimeRange?: DualModeTimeValue;
+  lastOrderTimeRange?: DualModeTimeValue;
+  lastPayTimeRange?: DualModeTimeValue;
+  firstStoredValuePayTimeRange?: DualModeTimeValue;
+  lastStoredValuePayTimeRange?: DualModeTimeValue;
+  purchaseCount?: OpValue;
+  payCount?: OpValue;
+  purchaseOrderCount?: OpValue;
+  payOrderCount?: OpValue;
+  refundCount?: OpValue;
+  storedValueShoppingAmount?: OpValue;
+  /** 兼容旧规则字段（已从弹窗汇总清单移除） */
+  purchaseItemCount?: OpValue;
+  avgPurchaseItemCount?: OpValue;
+  /** 兼容旧字段 */
   projectName?: string;
-  /** 商品类别（04b 五类） */
-  categorysId?: string[];
-  supplierId?: string;
-  createTimeRange?: [string, string];
-  refuseTimeRange?: [string, string];
-  verificationRange?: [string, string];
-  sourceProject?: string;
-  /** 销售渠道 */
-  orderType?: string[];
-  /** 订单类型 普通/砍价/拼团 */
-  orderTypeParent?: string;
-  /** 活动类型码（弱化） */
-  activityType?: string;
-  isDistributionNew?: string;
-  lifeCycle?: string[];
+  playDateRange?: DualModeTimeValue | [string, string];
   amount?: OpValue;
-  frequency?: OpValue;
-  avgUnitPrice?: OpValue;
-  customerBuyGoodsName?: string;
-  /** DWD 可加 */
-  payTypes?: string[];
-  payStatuses?: string[];
-  payTimeRange?: [string, string];
-  discountMoney?: OpValue;
-  couponMoney?: OpValue;
-  playDateRange?: [string, string];
-  verificationStatuses?: string[];
-  refundMoney?: OpValue;
-  bizCompanyIds?: string[];
-  recvRegionPath?: string[][];
-  storeIds?: string[];
-  /** 订单关联的商品标签（多选） */
-  productTags?: string[];
-  /** 订单关联的供应商标签（多选） */
-  supplierTags?: string[];
 };
 
 export type ProductGroupFields = {
@@ -114,34 +173,60 @@ export type ComboGroupFields = {
 };
 
 export type CampaignGroupFields = {
+  visitTimeRange?: DualModeTimeValue;
+  channelCodes?: string[];
+  channelNames?: string[];
+  specialNames?: string[];
+  promoteTypes?: string[];
+  campaignTags?: string[][];
+  hasParticipated?: string;
+  visitCount?: OpValue;
+  participateCount?: OpValue;
+  visitActivityCount?: OpValue;
+  participateActivityCount?: OpValue;
+  /** 兼容旧字段 */
   activityName?: string;
-  /** 类型码 25600x */
   activityType?: string[];
-  /** 状态码 25700x */
   activityStatus?: string[];
-  hasOrder?: string;
-  /** DWD 可加 */
-  appTypes?: string[];
-  /** 专题类型 specialType：02700x */
-  specialTypes?: string[];
-  /** 专题模式 specialMode：02900x */
-  specialModes?: string[];
-  specialProductIds?: string[];
-  reachWays?: string[];
-  channelLinkTypes?: string[];
-  /** 活动/专题标签（多选） */
-  campaignTags?: string[];
+};
+
+/**
+ * 营销活动历史 · 参加次数：最近 N 天/周/月 + 运算符 + 数值
+ * （与画布「营销工具历史」节点同口径：N 取 1-16，周=7 天、月=30 天，默认最近 1 天）
+ */
+export type MarketingJoinCountValue = {
+  recentAmount?: number;
+  recentUnit?: 'day' | 'week' | 'month';
+  op?: 'GTE' | 'LTE' | 'BETWEEN';
+  value?: number;
+  min?: number;
+  max?: number;
+};
+
+/**
+ * 营销活动历史维度：
+ * 数据取自画布工具栏「营销工具历史」的已执行活动，三项条件相互独立
+ */
+export type MarketingHistoryGroupFields = {
+  /** 已完成的营销活动（多选活动名称） */
+  finishedActivities?: string[];
+  /** 参加营销活动次数 */
+  joinCount?: MarketingJoinCountValue;
+  /** 最后一次参加营销活动（时间范围） */
+  lastJoinTimeRange?: DualModeTimeValue;
 };
 
 export type CouponGroupFields = {
+  couponNames?: string[];
+  discountTypes?: string[];
+  writeOffStatus?: string;
+  expireTime?: DualModeTimeValue;
+  receiveTimeRange?: DualModeTimeValue;
+  specialNames?: string[];
+  /** 兼容旧字段 */
   name?: string;
   discountType?: string;
   status?: string;
-  /** DWD 可加 */
-  validEndRange?: [string, string];
-  receiveTimeRange?: [string, string];
-  useStatuses?: string[];
-  receiveTypes?: string[];
 };
 
 export type PointsGroupFields = {
@@ -154,58 +239,82 @@ export type PointsGroupFields = {
 };
 
 export type StoredValueGroupFields = {
+  operateTimeRange?: DualModeTimeValue;
+  rechargeType?: string;
+  operateTypes?: string[];
+  memberCompany?: string;
+  expireTimeRange?: DualModeTimeValue;
+  latestRechargeRange?: DualModeTimeValue;
+  earliestRechargeRange?: DualModeTimeValue;
+  /** 兼容旧字段 */
   cardName?: string;
-  /** 卡类型码 19700x */
   cardType?: string[];
-  /** 卡状态码 19800x */
   status?: string[];
-  isMember?: string;
-  companyName?: string;
   balance?: OpValue;
-  orderNumber?: string;
-  prodName?: string;
-  userPhone?: string;
-  /** DWD 可加 */
-  collectTimeRange?: [string, string];
-  expiryTimeRange?: [string, string];
-  originalDenomination?: OpValue;
-  issueCompanyIds?: string[];
   rechargeTypes?: string[];
-  rechargeOperationTypes?: string[];
-  operationMoney?: OpValue;
-  consumeChannels?: string[];
+  expiryTimeRange?: DualModeTimeValue | [string, string];
+};
+
+export type RepeatBrowseSameProductValue = {
+  /** 商品可不选：不选即不限商品，只按「同一商品重复浏览」的次数口径筛 */
+  products?: BehaviorProductRef[];
+  count?: OpValue;
+  /** 重复浏览的时间范围（与次数同一行） */
+  timeRange?: DualModeTimeValue;
 };
 
 export type UserBehaviorGroupFields = {
-  timeNode?: string;
-  /** 浏览 / 加购 / 分享（既有）+ 登录/活动访问/活动参与/搜索/商品详情点击（可加） */
+  timeRange?: DualModeTimeValue;
+  browseProducts?: BehaviorProductRef[];
+  /** 同一商品重复浏览：商品选择 + 浏览次数运算 */
+  repeatBrowseSameProduct?: RepeatBrowseSameProductValue;
+  /** 关键页面区域浏览（灰度，暂未接入数据） */
+  keyPageAreaBrowse?: boolean;
+  /** 浏览商品详情绑定的时间范围（与商品选择同一行） */
+  browseTimeRange?: DualModeTimeValue;
+  cartProducts?: BehaviorProductRef[];
+  cartTimeRange?: DualModeTimeValue;
+  aiAssistantKeywords?: KeywordQueryValue;
+  aiAssistantTimeRange?: DualModeTimeValue;
+  searchKeywords?: KeywordQueryValue;
+  searchTimeRange?: DualModeTimeValue;
+  totalBrowseDuration?: OpValue;
+  browseCount?: OpValue;
+  avgBrowseDuration?: OpValue;
+  maxBrowseDuration?: OpValue;
+  browseProductCount?: OpValue;
+  avgProductBrowseDuration?: OpValue;
+  maxScrollDistance?: OpValue;
+  totalVisitCount?: OpValue;
+  totalStayDuration?: OpValue;
+  /** 次均停留时长（秒） */
+  avgStayDuration?: OpValue;
+  totalVisitPageCount?: OpValue;
+  /** 次均访问页面数量 */
+  avgVisitPageCount?: OpValue;
+  /** 偏好活跃时段：按小时切分的时段多选（值形如 `9-10`），无运算符 */
+  preferredActivePeriods?: string[];
+  /** 兼容旧字段 */
   behaviorActions?: string[];
-  /** 联级路径：如 ['商品','景区','商品详情'] */
   browsePages?: string[][];
-  /** 联级路径：如 ['景区类','景区门票联票A'] */
-  cartProducts?: string[][];
-  /** 联级路径：如 ['节日活动','五一活动分享页'] */
-  shareActivities?: string[][];
-  /** 浏览附属：停留时长（秒），仅勾选「浏览」时生效 */
   browseDuration?: OpValue;
-  loginChannels?: string[];
-  visitChannels?: string[][];
-  joinSpecials?: string[][];
-  searchQuery?: string;
-  detailProducts?: string[][];
-  /** 组级可选：收窄行为发生渠道 */
-  behaviorChannelCodes?: string[];
 };
 
 /** UI 用：条件组已选筛选项；以 `__` 开头的键不计入筛选摘要 */
-type WithFilterKeys<T> = T & { __keys?: string[] };
+type WithFilterKeys<T> = T & {
+  __keys?: string[];
+  /** 该筛选项绑定的「请选择汇总」 */
+  __summary?: BoundSummaryValue;
+};
 
 export type ConditionGroupMap = {
   member: WithFilterKeys<MemberGroupFields>;
   order: WithFilterKeys<OrderGroupFields>;
+  orderProduct: WithFilterKeys<OrderProductGroupFields>;
   product: WithFilterKeys<ProductGroupFields>;
   combo: WithFilterKeys<ComboGroupFields>;
   campaign: WithFilterKeys<CampaignGroupFields>;
+  marketingHistory: WithFilterKeys<MarketingHistoryGroupFields>;
   coupon: WithFilterKeys<CouponGroupFields>;
   points: WithFilterKeys<PointsGroupFields>;
   storedValue: WithFilterKeys<StoredValueGroupFields>;
@@ -218,15 +327,66 @@ export type DimConditions<K extends DimKey = DimKey> = {
   groups: ConditionGroupMap[K][];
 };
 
-/** 多维度之间的逻辑；默认且 */
+/** 多维度之间的逻辑；默认且（历史；v2 以 groupLogic 为准） */
 export type DimLogic = 'AND' | 'OR';
 
+/** 条件组内 / 组间逻辑 */
+export type LogicOp = 'AND' | 'OR';
+
+/**
+ * 单条筛选槽：弹窗勾选维+字段后挂值。
+ * dim / fieldKey 未选时为空串（一般不保留空槽，由弹窗写入完整槽位）。
+ */
+export type TagRuleFilterSlot = {
+  id: string;
+  dim?: string;
+  fieldKey?: string;
+  /** 该筛选项的值（单字段 patch，如 { gender: '女' }） */
+  values?: Record<string, unknown>;
+};
+
+/** 条件组：组内 filters 共用一个 conditionLogic */
+export type TagRuleBuilderGroup = {
+  id: string;
+  conditionLogic: LogicOp;
+  filters: TagRuleFilterSlot[];
+  /** 组级适用平台：未设时兼容旧规则，由所属标签规则的平台范围迁移填充 */
+  centers?: string[];
+};
+
 export type TagRuleConditions = {
-  /** 维度与维度之间：且 / 或（默认且） */
+  /** v2：条件组构建器 */
+  version?: 1 | 2;
+  /** 条件组之间：且 / 或（v2；默认或） */
+  groupLogic?: LogicOp;
+  /** 条件组列表（可跨维） */
+  ruleGroups?: TagRuleBuilderGroup[];
+  /**
+   * 维度与维度之间：且 / 或（历史；normalize 时若无 groupLogic 则回填）
+   * @deprecated 请用 groupLogic
+   */
   dimLogic?: DimLogic;
 } & {
   [K in DimKey]: DimConditions<K>;
 };
+
+let _ruleUid = 0;
+export function newRuleId(prefix: string) {
+  _ruleUid += 1;
+  return `${prefix}_${Date.now().toString(36)}_${_ruleUid}`;
+}
+
+export function emptyFilterSlot(): TagRuleFilterSlot {
+  return { id: newRuleId('f'), dim: '', fieldKey: '', values: {} };
+}
+
+export function emptyBuilderGroup(): TagRuleBuilderGroup {
+  return {
+    id: newRuleId('g'),
+    conditionLogic: 'AND',
+    filters: [],
+  };
+}
 
 export type PreviewSample = {
   id: string;
@@ -546,6 +706,39 @@ export const ENTER_WAY_OPTIONS = ['自主注册', '后台录入', '批量导入'
   value: v,
 }));
 
+export const CONSTELLATION_OPTIONS = [
+  '白羊座',
+  '金牛座',
+  '双子座',
+  '巨蟹座',
+  '狮子座',
+  '处女座',
+  '天秤座',
+  '天蝎座',
+  '射手座',
+  '摩羯座',
+  '水瓶座',
+  '双鱼座',
+].map((v) => ({ label: v, value: v }));
+
+export const MEMBER_LEVEL_OPTIONS = [
+  '雾都新手',
+  '山城达人',
+  '巴渝银卡',
+  '两江金卡',
+  '渝中黑钻',
+].map((v) => ({ label: v, value: v }));
+
+export const COUPON_DISCOUNT_TYPE_OPTIONS = ['满减', '折扣', '兑换', '立减'].map((v) => ({
+  label: v,
+  value: v,
+}));
+
+export const COUPON_WRITE_OFF_OPTIONS = ['未核销', '已核销', '部分核销'].map((v) => ({
+  label: v,
+  value: v,
+}));
+
 export const REGION_CASCADE: CascadeOption[] = [
   {
     label: '重庆市',
@@ -606,6 +799,12 @@ export const REGION_CASCADE: CascadeOption[] = [
     ],
   },
 ];
+
+/** 省会筛选项：只取地区级联的省级节点（省 / 直辖市） */
+export const REGION_PROVINCE_OPTIONS = REGION_CASCADE.map((item) => ({
+  label: item.label,
+  value: item.value,
+}));
 
 export const PAY_TYPE_OPTIONS = ['微信支付', '支付宝', '储值卡', '线下支付', '其它'].map((v) => ({
   label: v,
@@ -835,23 +1034,25 @@ export const JOIN_SPECIAL_CASCADE: CascadeOption[] = [
   },
 ];
 
-/** 当前可配置维度（不含已下线的 product / combo） */
-export type ActiveDimKey = Exclude<DimKey, 'product' | 'combo'>;
+/** 当前可配置维度（不含已下线的 product / combo / points） */
+export type ActiveDimKey = Exclude<DimKey, 'product' | 'combo' | 'points'>;
 
 export const DIM_LABELS: Record<ActiveDimKey, string> = {
   userBehavior: '用户行为',
   member: '会员',
   order: '订单',
-  campaign: '活动与专题',
+  orderProduct: '商品',
+  campaign: '专题活动',
+  marketingHistory: '营销活动历史',
   coupon: '优惠券',
-  points: '积分商城',
-  storedValue: '优品/储值卡',
+  storedValue: '储值卡',
 };
 
 /** 历史维度文案（摘要/兼容） */
-export const LEGACY_DIM_LABELS: Record<'product' | 'combo', string> = {
+export const LEGACY_DIM_LABELS: Record<'product' | 'combo' | 'points', string> = {
   product: '商品与供应商',
   combo: '联票与策略',
+  points: '积分商城',
 };
 
 export const DIM_KEYS = Object.keys(DIM_LABELS) as ActiveDimKey[];
@@ -862,12 +1063,17 @@ export function emptyGroup<K extends DimKey>(_key: K): ConditionGroupMap[K] {
 
 export function emptyTagRuleConditions(): TagRuleConditions {
   return {
-    dimLogic: 'AND',
+    version: 2,
+    groupLogic: 'OR',
+    dimLogic: 'OR',
+    ruleGroups: [emptyBuilderGroup()],
     member: { groups: [emptyGroup('member')] },
     order: { groups: [emptyGroup('order')] },
+    orderProduct: { groups: [emptyGroup('orderProduct')] },
     product: { groups: [emptyGroup('product')] },
     combo: { groups: [emptyGroup('combo')] },
     campaign: { groups: [emptyGroup('campaign')] },
+    marketingHistory: { groups: [emptyGroup('marketingHistory')] },
     coupon: { groups: [emptyGroup('coupon')] },
     points: { groups: [emptyGroup('points')] },
     storedValue: { groups: [emptyGroup('storedValue')] },
@@ -875,7 +1081,7 @@ export function emptyTagRuleConditions(): TagRuleConditions {
   };
 }
 
-function filledCount(obj: Record<string, unknown> | undefined): number {
+export function filledCount(obj: Record<string, unknown> | undefined): number {
   if (!obj) return 0;
   return Object.entries(obj).filter(([k, v]) => {
     if (k.startsWith('__')) return false;
@@ -886,8 +1092,33 @@ function filledCount(obj: Record<string, unknown> | undefined): number {
   }).length;
 }
 
+/** 槽位是否已填有效值 */
+export function filterSlotFilled(slot?: TagRuleFilterSlot): boolean {
+  if (!slot?.dim || !slot?.fieldKey) return false;
+  const v = slot.values?.[slot.fieldKey];
+  if (v === undefined || v === null || v === '') return false;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === 'object') return filledCount(v as Record<string, unknown>) > 0;
+  return true;
+}
+
+function estimateFromRuleGroups(groups: TagRuleBuilderGroup[]): number {
+  let n = 160;
+  const activeGroups = groups.filter((g) => (g.filters || []).some(filterSlotFilled));
+  if (!activeGroups.length) return Math.max(3, Math.min(500, n));
+  activeGroups.forEach((g) => {
+    const cnt = (g.filters || []).filter(filterSlotFilled).length;
+    const best = Math.max(0.2, 1 - cnt * 0.08);
+    n = Math.floor(n * best * (1 + Math.max(0, cnt - 1) * 0.06));
+  });
+  return Math.max(3, Math.min(500, n));
+}
+
 export function estimateCount(conditions?: TagRuleConditions | Record<string, unknown>): number {
-  const c = (conditions || {}) as Partial<TagRuleConditions>;
+  const c = normalizeTagRuleConditions(conditions);
+  if (c.ruleGroups?.length) {
+    return estimateFromRuleGroups(c.ruleGroups);
+  }
   let n = 160;
   (Object.keys(emptyTagRuleConditions()) as DimKey[]).forEach((dim) => {
     const groups = c[dim]?.groups || [];
@@ -907,11 +1138,24 @@ export function estimateCount(conditions?: TagRuleConditions | Record<string, un
 export function describeConditionSources(
   conditions?: TagRuleConditions | Record<string, unknown>,
 ): string[] {
-  const labels: Record<DimKey, string> = {
+  const labels: Record<string, string> = {
     ...DIM_LABELS,
     ...LEGACY_DIM_LABELS,
   };
-  const c = (conditions || {}) as Partial<TagRuleConditions>;
+  const c = normalizeTagRuleConditions(conditions);
+  if (c.ruleGroups?.length) {
+    const out: string[] = [];
+    c.ruleGroups.forEach((g, i) => {
+      const slots = (g.filters || []).filter(filterSlotFilled);
+      if (!slots.length) return;
+      const keys = slots.slice(0, 2).map((s) => {
+        const dimLabel = labels[s.dim || ''] || s.dim || '';
+        return `${dimLabel}.${s.fieldKey}`;
+      });
+      out.push(`条件组${i + 1}(${keys.join('/')})`);
+    });
+    return out.length ? out : ['未配置条件'];
+  }
   const out: string[] = [];
   (Object.keys(labels) as DimKey[]).forEach((dim) => {
     const groups = c[dim]?.groups || [];
@@ -931,7 +1175,12 @@ export function describeConditionSources(
 }
 
 export function nowStr() {
-  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+  // 用本地时间，避免 UTC 与本地时间混排导致新建标签排序靠后
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+    d.getMinutes(),
+  )}:${p(d.getSeconds())}`;
 }
 
 export function tagKeyOf(group: string, tag: string) {
@@ -958,22 +1207,41 @@ export function samplesFromConditions(
   }));
 }
 
-/** 预览 SQL 清单：按维度汇总已填筛选（供专业人士查看） */
+/** 预览 SQL 清单：按条件组 / 维度汇总已填筛选（供专业人士查看） */
 export function summarizeDimFilters(
   conditions?: TagRuleConditions | Record<string, unknown>,
 ): { dim: string; summary: string }[] {
-  const labels: Record<DimKey, string> = {
+  const labels: Record<string, string> = {
     userBehavior: '用户行为（浏览/加购/分享等）',
     member: '会员',
     order: '订单（含支付/退款）',
     product: LEGACY_DIM_LABELS.product,
     combo: LEGACY_DIM_LABELS.combo,
     campaign: '活动与专题',
+    marketingHistory: '营销活动历史',
     coupon: '优惠券',
     points: '积分商城',
     storedValue: '优品/储值卡',
   };
-  const c = (conditions || {}) as Partial<TagRuleConditions>;
+  const c = normalizeTagRuleConditions(conditions);
+  if (c.ruleGroups?.some((g) => (g.filters || []).some(filterSlotFilled))) {
+    return c.ruleGroups
+      .map((g, i) => {
+        const slots = (g.filters || []).filter(filterSlotFilled);
+        if (!slots.length) return null;
+        const innerOp = g.conditionLogic === 'OR' ? '或' : '且';
+        const text = slots
+          .map((s) => {
+            const v = s.values?.[s.fieldKey!];
+            return `${labels[s.dim!] || s.dim}.${s.fieldKey}=${
+              Array.isArray(v) ? v.join('/') : JSON.stringify(v)
+            }`;
+          })
+          .join(` ${innerOp} `);
+        return { dim: `条件组${i + 1}`, summary: text };
+      })
+      .filter(Boolean) as { dim: string; summary: string }[];
+  }
   const rows: { dim: string; summary: string }[] = [];
   (Object.keys(labels) as DimKey[]).forEach((dim) => {
     const groups = c[dim]?.groups || [];
@@ -1001,51 +1269,184 @@ export function hasAnyDimCondition(
   conditions?: TagRuleConditions | Record<string, unknown> | null,
 ): boolean {
   const c = normalizeTagRuleConditions(conditions);
+  if (c.ruleGroups?.some((g) => (g.filters || []).some(filterSlotFilled))) return true;
   return DIM_KEYS.some((dim) =>
     (c[dim]?.groups || []).some((g) => filledCount(g as Record<string, unknown>) > 0),
   );
 }
 
-/** 兼容本地曾存过的扁平 groups[]；统一为按维结构 */
+/** 商品维筛选项（原挂在订单维「商品」组，现已独立成维） */
+export const ORDER_PRODUCT_FIELD_KEYS = [
+  'productName',
+  'productNameKeyword',
+  'productId',
+  'productCategory',
+  'productClassify',
+  'supplierId',
+  'productTags',
+  'scenicPlayDateRange',
+  'routePlayDateRange',
+  'campingPlayDateRange',
+  'checkInDateRange',
+];
+
+export function isOrderProductFieldKey(key?: string): boolean {
+  return !!key && ORDER_PRODUCT_FIELD_KEYS.includes(key);
+}
+
+/** 旧规则里商品条件存于订单维：读入时改写为商品维，避免编辑页认不出字段 */
+function remapLegacyOrderProductSlots(groups: TagRuleBuilderGroup[]): TagRuleBuilderGroup[] {
+  return groups.map((g) => ({
+    ...g,
+    filters: (g.filters || []).map((f) =>
+      f.dim === 'order' && isOrderProductFieldKey(f.fieldKey) ? { ...f, dim: 'orderProduct' } : f,
+    ),
+  }));
+}
+
+function normalizeRuleGroups(rawGroups: unknown, groupLogic: LogicOp): TagRuleBuilderGroup[] {
+  if (!Array.isArray(rawGroups) || !rawGroups.length) {
+    return [emptyBuilderGroup()];
+  }
+  return rawGroups.map((g: any) => {
+    const filters: TagRuleFilterSlot[] = Array.isArray(g?.filters)
+      ? g.filters
+          .map((f: any) => ({
+            id: typeof f?.id === 'string' ? f.id : newRuleId('f'),
+            dim: f?.dim || '',
+            fieldKey: f?.fieldKey || '',
+            values:
+              f?.values && typeof f.values === 'object' && !Array.isArray(f.values)
+                ? { ...f.values }
+                : {},
+          }))
+          .filter((f: TagRuleFilterSlot) => !!(f.dim && f.fieldKey))
+      : [];
+    return {
+      id: typeof g?.id === 'string' ? g.id : newRuleId('g'),
+      conditionLogic: g?.conditionLogic === 'OR' ? 'OR' : 'AND',
+      filters,
+      ...(Array.isArray(g?.centers) ? { centers: g.centers.map(String).filter(Boolean) } : {}),
+    };
+  });
+}
+
+/** 旧按维分桶 → ruleGroups */
+function migrateDimBucketsToRuleGroups(
+  base: TagRuleConditions,
+  groupLogic: LogicOp,
+): TagRuleBuilderGroup[] {
+  const groups: TagRuleBuilderGroup[] = [];
+  const dimOrder = [
+    ...DIM_KEYS,
+    ...(Object.keys(LEGACY_DIM_LABELS) as DimKey[]),
+  ];
+  dimOrder.forEach((dim) => {
+    const packs = base[dim]?.groups || [];
+    packs.forEach((pack, packIndex) => {
+      const raw = pack as Record<string, unknown>;
+      const keys = Array.isArray(raw.__keys)
+        ? (raw.__keys as string[]).filter(Boolean)
+        : Object.keys(raw).filter((k) => {
+            if (k.startsWith('__')) return false;
+            const v = raw[k];
+            if (v === undefined || v === null || v === '') return false;
+            if (Array.isArray(v)) return v.length > 0;
+            if (typeof v === 'object') return filledCount(v as Record<string, unknown>) > 0;
+            return true;
+          });
+      if (!keys.length) return;
+      groups.push({
+        id: `mig_g_${dim}_${packIndex}`,
+        conditionLogic: 'AND',
+        filters: keys.map((fieldKey) => ({
+          id: `mig_f_${dim}_${packIndex}_${fieldKey}`,
+          dim,
+          fieldKey,
+          values: { [fieldKey]: raw[fieldKey] },
+        })),
+      });
+    });
+  });
+  return groups.length ? groups : [emptyBuilderGroup()];
+}
+
+/**
+ * 兼容：v2 ruleGroups、旧按维分桶、曾存过的扁平 groups[]。
+ * 统一产出带 ruleGroups 的结构。
+ */
 export function normalizeTagRuleConditions(
   conditions?: TagRuleConditions | Record<string, unknown> | null,
 ): TagRuleConditions {
   if (!conditions || typeof conditions !== 'object') return emptyTagRuleConditions();
   const raw = conditions as Record<string, unknown>;
 
-  if (Array.isArray(raw.groups)) {
+  const resolveGroupLogic = (): LogicOp => {
+    if (raw.groupLogic === 'AND' || raw.groupLogic === 'OR') return raw.groupLogic;
+    if (raw.dimLogic === 'AND' || raw.dimLogic === 'OR') return raw.dimLogic;
+    return 'OR';
+  };
+
+  // 已是 v2 ruleGroups
+  if (Array.isArray(raw.ruleGroups)) {
+    const groupLogic = resolveGroupLogic();
     const base = emptyTagRuleConditions();
-    if (raw.dimLogic === 'AND' || raw.dimLogic === 'OR') {
-      base.dimLogic = raw.dimLogic;
-    }
-    (raw.groups as { items?: { dim: DimKey; field: string; value?: unknown }[] }[]).forEach(
-      (g) => {
-        const byDim: Partial<Record<DimKey, Record<string, unknown>>> = {};
-        (g.items || []).forEach((it) => {
-          if (!it?.dim || !it?.field) return;
-          if (!byDim[it.dim]) byDim[it.dim] = {};
-          byDim[it.dim]![it.field] = it.value;
-        });
-        (Object.keys(byDim) as DimKey[]).forEach((dim) => {
-          const fields = byDim[dim]!;
-          if (!Object.keys(fields).length) return;
-          const cur = base[dim].groups as Record<string, unknown>[];
-          // 去掉初始化的空组
-          if (cur.length === 1 && filledCount(cur[0]) === 0) {
-            (base as any)[dim].groups = [fields];
-          } else {
-            (base as any)[dim].groups = [...cur, fields];
-          }
-        });
-      },
-    );
+    base.version = 2;
+    base.groupLogic = groupLogic;
+    base.dimLogic = groupLogic;
+    base.ruleGroups = remapLegacyOrderProductSlots(normalizeRuleGroups(raw.ruleGroups, groupLogic));
+    // 仍拷贝维桶（若有）便于兼容读
+    DIM_KEYS.forEach((dim) => {
+      const d = raw[dim] as DimConditions<typeof dim> | undefined;
+      if (d?.groups?.length) {
+        base[dim] = { groups: d.groups.map((g) => ({ ...(g as object) })) as any };
+      }
+    });
     return base;
   }
 
-  const base = emptyTagRuleConditions();
-  if (raw.dimLogic === 'AND' || raw.dimLogic === 'OR') {
-    base.dimLogic = raw.dimLogic;
+  // 更早的扁平 groups[]（items）
+  if (Array.isArray(raw.groups)) {
+    const base = emptyTagRuleConditions();
+    const groupLogic = resolveGroupLogic();
+    base.groupLogic = groupLogic;
+    base.dimLogic = groupLogic;
+    (raw.groups as { items?: { dim: DimKey; field: string; value?: unknown }[]; conditionLogic?: string }[]).forEach(
+      (g) => {
+        const filters: TagRuleFilterSlot[] = (g.items || [])
+          .filter((it) => it?.dim && it?.field)
+          .map((it) => ({
+            id: newRuleId('f'),
+            dim: it.dim,
+            fieldKey: it.field,
+            values: { [it.field]: it.value },
+          }));
+        if (!filters.length) return;
+        base.ruleGroups = base.ruleGroups || [];
+        // 去掉默认空组
+        if (
+          base.ruleGroups.length === 1 &&
+          !(base.ruleGroups[0].filters || []).some(filterSlotFilled)
+        ) {
+          base.ruleGroups = [];
+        }
+        base.ruleGroups.push({
+          id: newRuleId('g'),
+          conditionLogic: g.conditionLogic === 'OR' ? 'OR' : 'AND',
+          filters,
+        });
+      },
+    );
+    if (!base.ruleGroups?.length) base.ruleGroups = [emptyBuilderGroup()];
+    base.ruleGroups = remapLegacyOrderProductSlots(base.ruleGroups);
+    return base;
   }
+
+  // 旧按维分桶 → 迁成 ruleGroups
+  const base = emptyTagRuleConditions();
+  const groupLogic = resolveGroupLogic();
+  base.groupLogic = groupLogic;
+  base.dimLogic = groupLogic;
   DIM_KEYS.forEach((dim) => {
     const d = raw[dim] as DimConditions<typeof dim> | undefined;
     if (d?.groups?.length) {
@@ -1060,6 +1461,8 @@ export function normalizeTagRuleConditions(
     }
     return g;
   });
+  base.ruleGroups = remapLegacyOrderProductSlots(migrateDimBucketsToRuleGroups(base, groupLogic));
+  base.version = 2;
   return base;
 }
 

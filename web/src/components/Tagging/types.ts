@@ -10,9 +10,24 @@ export type TagItem = {
   tag: string;
   /** 最后打标人用户名 */
   lastBy?: string;
+  /** 打标时间（YYYY-MM-DD HH:mm:ss）；列表/详情按此倒序 */
+  taggedAt?: string;
+  /** 预置标签（数仓 DWD 下发）：无打标人、只读不可编辑 */
+  preset?: boolean;
 };
 
 export const tagKey = (item: TagItem) => `${item.group}::${item.tag}`;
+
+/** 按打标时间倒序：最近打上的在前；无时间的排后面 */
+export const sortTagsByTaggedAtDesc = <T extends { taggedAt?: string }>(tags: T[]): T[] =>
+  [...tags].sort((a, b) => {
+    const ta = a.taggedAt || '';
+    const tb = b.taggedAt || '';
+    if (ta === tb) return 0;
+    if (!ta) return 1;
+    if (!tb) return -1;
+    return tb.localeCompare(ta);
+  });
 
 export const flattenGroups = (groups?: TagGroup[]): TagItem[] => {
   const list: TagItem[] = [];

@@ -56,6 +56,7 @@ const KeywordQueryField: React.FC<Props> = ({ label, value, onChange, width = 24
   return (
     <div>
       <div
+        className="tag-rule-field-own-label"
         style={{
           display: 'flex',
           alignItems: 'center',

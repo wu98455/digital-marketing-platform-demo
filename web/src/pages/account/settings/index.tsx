@@ -80,11 +80,6 @@ const AccountSettings: React.FC = () => {
               <Descriptions.Item label="最近登录">
                 {accountMeta.user?.lastLoginAt || '--'}
               </Descriptions.Item>
-              <Descriptions.Item label="审批人">
-                {(accountMeta.user?.approverIds || []).length
-                  ? accountMeta.user!.approverIds.join('、')
-                  : '--'}
-              </Descriptions.Item>
               <Descriptions.Item label="允许自审">
                 {accountMeta.user?.allowSelfApprove ? '是' : '否'}
               </Descriptions.Item>

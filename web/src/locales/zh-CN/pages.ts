@@ -1,6 +1,6 @@
 export default {
   'pages.layouts.userLayout.title':
-    '全渠道数字营销管理与数据分析平台',
+    '重庆旅游云信息科技有限公司',
   'pages.login.accountLogin.tab': '账户密码登录',
   'pages.login.accountLogin.errorMessage':
     '错误的用户名和密码（demo/123456）',
@@ -25,11 +25,11 @@ export default {
   'pages.login.loginWith': '其他登录方式 :',
   'pages.login.registerAccount': '注册账户',
   'pages.welcome.link': '欢迎使用',
-  'pages.welcome.title': '欢迎使用数字营销平台',
+  'pages.welcome.title': '欢迎使用旅游云数字营销平台',
   'pages.welcome.description':
     '演示框架已接入「客户资产」模块：客户列表、人群管理、标签管理、商品管理。请从左侧菜单进入对应页面验收。',
   'pages.welcome.demoAccount': '演示账号：demo / 123456',
-  'pages.welcome.celebrationTitle': '欢迎使用数字营销平台',
+  'pages.welcome.celebrationTitle': '欢迎使用旅游云数字营销平台',
   'pages.welcome.alertMessage': '营销活动数据已同步，可在各模块查看详情。',
   'pages.welcome.infoCard.umi.title': '活动管理',
   'pages.welcome.infoCard.umi.desc':
@@ -44,7 +44,7 @@ export default {
   'pages.404.buttonText': '返回首页',
   'pages.admin.subPage.title': ' 这个页面只有 admin 权限才能查看',
   'pages.admin.subPage.alertMessage':
-    '数字营销平台演示环境，数据均为模拟数据。',
+    '旅游云数字营销平台演示环境（重庆旅游云信息科技有限公司），数据均为模拟数据。',
   'pages.searchTable.createForm.newRule': '新建规则',
   'pages.searchTable.updateForm.ruleConfig': '规则配置',
   'pages.searchTable.updateForm.basicConfig': '基本信息',

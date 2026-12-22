@@ -1,10 +1,12 @@
 import { PageContainer, ProDescriptions, ProTable } from '@ant-design/pro-components';
 import { request, useModel, useParams } from '@umijs/max';
 import { Button, Empty, Spin, Tabs, Timeline, Typography } from 'antd';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import TitleWithTip from '@/components/TitleWithTip';
 import {
   TagPickerModal,
+  TagScopeLegend,
+  mergePresetTags,
   parseFlatTags,
   useTagCatalog,
   type TagItem,
@@ -85,6 +87,12 @@ const ProductDetailPage: React.FC = () => {
 
   const center = data?.center || data?.centers?.[0] || '-';
 
+  /** 预置标签（DWD，只读）+ 自定义标签（本页打标）合并展示；编辑只作用于自定义标签 */
+  const displayTags = useMemo(
+    () => mergePresetTags('product', String(id || ''), tags),
+    [id, tags],
+  );
+
   return (
     <PageContainer
       {...pageHeader({
@@ -92,12 +100,12 @@ const ProductDetailPage: React.FC = () => {
         backTo: '/tag-center/product',
         crumbs: [
           { title: '数据打标', path: '/tag-center/list' },
-          { title: '商品数据', path: '/tag-center/product' },
+          { title: '商品标签', path: '/tag-center/product' },
           { title: '详情' },
         ],
         extra: (
           <Button type="primary" onClick={() => setPickerOpen(true)}>
-            打标
+            手动打标
           </Button>
         ),
       })}
@@ -122,6 +130,7 @@ const ProductDetailPage: React.FC = () => {
           <Tabs
             activeKey={mainTab}
             onChange={setMainTab}
+            tabBarExtraContent={<TagScopeLegend />}
             items={[
               { key: 'tags', label: '标签' },
               { key: 'history', label: '打标历史' },
@@ -133,7 +142,7 @@ const ProductDetailPage: React.FC = () => {
             <div style={{ paddingTop: 8 }}>
               <EntityTagPanel
                 catalog={catalog}
-                tags={tags}
+                tags={displayTags}
                 onEdit={() => setPickerOpen(true)}
               />
             </div>
@@ -183,7 +192,7 @@ const ProductDetailPage: React.FC = () => {
       <TagPickerModal
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        title={`打标签 · ${data?.name || ''}`}
+        title={`手动打标 · ${data?.name || ''}`}
         catalog={catalog}
         mode="replace"
         value={tags}

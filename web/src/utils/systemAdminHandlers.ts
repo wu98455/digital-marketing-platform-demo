@@ -10,23 +10,30 @@ import {
   findUserByUsername,
   getApproverOptionsForCreator,
   getAuditLogs,
+  getOrgCompanyId,
+  getOrgKeysForActor,
+  getOrgPersons,
+  getOrgTreeForActor,
+  getUsersForActor,
+  isSuperAdmin,
   getEffectiveMenuTree,
   getMenuTreeForAdmin,
-  getOrgPersons,
-  getOrgTree,
   getRoles,
   getUsers,
   pageSlice,
   resetMenusToDefault,
   saveRoles,
   saveUsers,
+  saveOrgPersons,
   upsertMenuNode,
   upsertOrgNode,
   upsertOrgPerson as saveOrgPerson,
+  type OrgPerson,
   type RoleId,
   type SystemRole,
   type SystemUser,
 } from './systemAdminStore';
+import { userKeywordMatched } from './userDisplay';
 
 type Ctx = {
   params?: Record<string, any>;
@@ -44,9 +51,26 @@ function slugifyRoleId(name: string) {
   return `${base || 'role'}-${Date.now().toString(36).slice(-4)}`;
 }
 
+type ActorMeta = { actor: string; access?: string };
+
+function getActorMeta(ctx: Ctx): ActorMeta {
+  const source = (ctx.data || ctx.params || {}) as Record<string, any>;
+  return { actor: String(source.actor || source.currentUser || 'demo'), access: source.actorAccess || source.access };
+}
+
+function canAccessCompany(meta: ActorMeta, companyId?: string) {
+  if (isSuperAdmin({ username: meta.actor, access: meta.access })) return true;
+  return !!companyId && getUsersForActor(meta.actor, meta.access).some((u) => u.companyId === companyId);
+}
+
 export const systemAdminHandlers = {
   listUsers({ params = {} }: Ctx) {
-    let list = [...getUsers()];
+    const meta = getActorMeta({ params });
+    const requestedCompanyId = params.companyId ? String(params.companyId) : undefined;
+    let list = getUsersForActor(meta.actor, meta.access, requestedCompanyId);
+    if (params.systemLevel === '1' || params.systemLevel === 1 || params.systemLevel === true) {
+      list = list.filter((u) => !u.companyId);
+    }
     const { keyword, status, roleId, current = 1, pageSize = 10 } = params;
     if (keyword) {
       list = list.filter(
@@ -59,60 +83,96 @@ export const systemAdminHandlers = {
   },
 
   createUser({ data }: Ctx) {
-    const body = (data || {}) as Partial<SystemUser> & { actor?: string };
+    const body = (data || {}) as Partial<SystemUser> & { actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
     if (!body.username || !body.name) return { success: false, errorMessage: '请填写账号与姓名' };
     if (findUserByUsername(String(body.username))) {
       return { success: false, errorMessage: '账号已存在' };
     }
+    const companyId = body.companyId ? String(body.companyId) : undefined;
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && !canAccessCompany(meta, companyId)) {
+      return { success: false, errorMessage: '只能管理当前公司账号' };
+    }
+    if (body.departmentId && getOrgCompanyId(String(body.departmentId)) !== companyId) {
+      return { success: false, errorMessage: '所属部门不属于目标公司' };
+    }
+    const approverIds = Array.isArray(body.approverIds) ? body.approverIds.map(String) : [];
     const user: SystemUser = {
       id: `u-${Date.now()}`,
       username: String(body.username),
       name: String(body.name),
       password: String(body.password || '123456'),
+      companyId,
+      departmentId: body.departmentId ? String(body.departmentId) : undefined,
       status: body.status === '停用' ? '停用' : '启用',
       roleId: (body.roleId as RoleId) || 'customer_dept',
-      approverIds: Array.isArray(body.approverIds) ? body.approverIds.map(String) : [],
+      approverIds: getUsersForActor(meta.actor, meta.access, companyId)
+        .filter((u) => u.status === '启用' && (companyId ? u.companyId === companyId : !u.companyId) && approverIds.includes(u.username))
+        .map((u) => u.username),
       allowSelfApprove: !!body.allowSelfApprove,
     };
     saveUsers([user, ...getUsers()]);
-    appendAudit(body.actor || 'system', '新建用户', user.username);
+    appendAudit(meta.actor, '新建用户', user.username);
     return { success: true, data: user };
   },
 
   updateUser({ pathParams = {}, data }: Ctx) {
     const id = pathParams.id;
-    const body = (data || {}) as Partial<SystemUser> & { actor?: string };
+    const body = (data || {}) as Partial<SystemUser> & { actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
     const list = getUsers();
     const idx = list.findIndex((u) => u.id === id);
     if (idx < 0) return { success: false, errorMessage: '用户不存在' };
     const prev = list[idx];
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && !canAccessCompany(meta, prev.companyId)) {
+      return { success: false, errorMessage: '只能管理当前公司账号' };
+    }
+    const companyId = body.companyId === undefined ? prev.companyId : String(body.companyId || '') || undefined;
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && companyId !== prev.companyId) {
+      return { success: false, errorMessage: '不能将账号移出当前公司' };
+    }
+    if (body.departmentId && getOrgCompanyId(String(body.departmentId)) !== companyId) {
+      return { success: false, errorMessage: '所属部门不属于目标公司' };
+    }
+    const requestedApprovers = Array.isArray(body.approverIds) ? body.approverIds.map(String) : prev.approverIds;
+    const allowSelfApprove =
+      typeof body.allowSelfApprove === 'boolean' ? body.allowSelfApprove : prev.allowSelfApprove;
     const next: SystemUser = {
       ...prev,
+      companyId,
+      departmentId: body.departmentId === undefined ? prev.departmentId : String(body.departmentId || '') || undefined,
       name: body.name ?? prev.name,
       status: body.status === '停用' || body.status === '启用' ? body.status : prev.status,
       roleId: (body.roleId as RoleId) || prev.roleId,
-      approverIds: Array.isArray(body.approverIds)
-        ? body.approverIds.map(String)
-        : prev.approverIds,
-      allowSelfApprove:
-        typeof body.allowSelfApprove === 'boolean'
-          ? body.allowSelfApprove
-          : prev.allowSelfApprove,
+      approverIds: getUsersForActor(meta.actor, meta.access, companyId)
+        .filter(
+          (u) =>
+            u.status === '启用' &&
+            (companyId ? u.companyId === companyId : !u.companyId) &&
+            requestedApprovers.includes(u.username) &&
+            (allowSelfApprove || u.username !== prev.username),
+        )
+        .map((u) => u.username),
+      allowSelfApprove,
       password: body.password ? String(body.password) : prev.password,
     };
     const copy = [...list];
     copy[idx] = next;
     saveUsers(copy);
-    appendAudit(body.actor || 'system', '编辑用户', next.username);
+    appendAudit(meta.actor, '编辑用户', next.username);
     return { success: true, data: next };
   },
 
   resetPassword({ pathParams = {}, data }: Ctx) {
     const id = pathParams.id;
-    const body = (data || {}) as { password?: string; actor?: string };
+    const body = (data || {}) as { password?: string; actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
     const list = getUsers();
     const idx = list.findIndex((u) => u.id === id);
     if (idx < 0) return { success: false, errorMessage: '用户不存在' };
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && !canAccessCompany(meta, list[idx].companyId)) {
+      return { success: false, errorMessage: '只能管理当前公司账号' };
+    }
     const copy = [...list];
     copy[idx] = { ...copy[idx], password: body.password || '123456' };
     saveUsers(copy);
@@ -122,30 +182,47 @@ export const systemAdminHandlers = {
 
   deleteUser({ pathParams = {}, data }: Ctx) {
     const id = String(pathParams.id || '');
-    const body = (data || {}) as { actor?: string };
+    const body = (data || {}) as { actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
     const list = getUsers();
     const user = list.find((u) => u.id === id);
     if (!user) return { success: false, errorMessage: '用户不存在' };
-    if (['demo', 'admin'].includes(user.username)) {
-      return { success: false, errorMessage: '系统内置账号不可删除，可改为停用' };
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && !canAccessCompany(meta, user.companyId)) {
+      return { success: false, errorMessage: '只能管理当前公司账号' };
+    }
+    if (!user.companyId || user.username === 'admin') {
+      return { success: false, errorMessage: '系统级账号不可删除，可改为停用' };
     }
     if (body.actor && user.username === body.actor) {
       return { success: false, errorMessage: '不能删除当前登录账号' };
     }
     saveUsers(list.filter((u) => u.id !== id));
-    appendAudit(body.actor || 'system', '删除用户', user.username);
+    appendAudit(meta.actor, '删除用户', user.username);
     return { success: true };
   },
 
-  approverOptions({ pathParams = {} }: Ctx) {
-    const username = pathParams.username;
-    const user = findUserByUsername(username);
+  approverOptions({ pathParams = {}, params = {} }: Ctx) {
+    const username = String(pathParams.username || '');
+    const meta = getActorMeta({ params: { ...params, actor: params.actor || username } });
+    const user = findUserByUsername(username) || getUsers().find((u) => u.name === username);
+    if (!user) return { success: false, errorMessage: '用户不存在' };
+    if (!isSuperAdmin({ username: meta.actor, access: meta.access }) && !canAccessCompany(meta, user.companyId)) {
+      return { success: false, errorMessage: '只能查看当前公司账号' };
+    }
+    const approvers = getApproverOptionsForCreator(user.username, user.companyId);
     return {
       success: true,
       data: {
-        username,
-        allowSelfApprove: !!user?.allowSelfApprove,
-        approvers: getApproverOptionsForCreator(username),
+        username: user.username,
+        allowSelfApprove: !!user.allowSelfApprove,
+        approvers,
+        options: approvers.map((uname) => ({
+          username: uname,
+          name:
+            getOrgPersons().find((p) => p.username === uname)?.name ||
+            findUserByUsername(uname)?.name ||
+            uname,
+        })),
       },
     };
   },
@@ -339,7 +416,7 @@ export const systemAdminHandlers = {
         (l) => l.action.includes(String(keyword)) || (l.detail || '').includes(String(keyword)),
       );
     }
-    if (actor) list = list.filter((l) => l.actor.includes(String(actor)));
+    if (actor) list = list.filter((l) => userKeywordMatched(l.actor, String(actor)));
     if (action) list = list.filter((l) => l.action.includes(String(action)));
     if (atRange) {
       const range = String(atRange).split(',');
@@ -355,8 +432,9 @@ export const systemAdminHandlers = {
   },
 
   getOrgTree({ params = {} }: Ctx) {
+    const meta = getActorMeta({ params });
     const keyword = String(params.keyword || '');
-    const tree = filterOrgTree(getOrgTree(), keyword);
+    const tree = filterOrgTree(getOrgTreeForActor(meta.actor, meta.access), keyword);
     return { success: true, data: { tree } };
   },
 
@@ -367,7 +445,24 @@ export const systemAdminHandlers = {
       title?: string;
       type?: '组织' | '部门';
       actor?: string;
+      actorAccess?: string;
     };
+    const meta = getActorMeta({ data: body });
+    const superAdmin = isSuperAdmin({ username: meta.actor, access: meta.access });
+    const visibleKeys = getOrgKeysForActor(meta.actor, meta.access);
+    if (
+      !superAdmin &&
+      body.type !== '部门' &&
+      !(body.key && getOrgCompanyId(body.key) === body.key)
+    ) {
+      return { success: false, errorMessage: '公司管理员只能维护本公司的公司与部门' };
+    }
+    if (body.key && !visibleKeys.has(body.key)) {
+      return { success: false, errorMessage: '不能管理其他公司的组织' };
+    }
+    if (!body.key && (!body.parentKey || !visibleKeys.has(body.parentKey))) {
+      return { success: false, errorMessage: '只能在当前公司下新增部门' };
+    }
     const res = upsertOrgNode({
       key: body.key,
       parentKey: body.parentKey,
@@ -375,32 +470,48 @@ export const systemAdminHandlers = {
       type: body.type === '部门' ? '部门' : '组织',
     });
     if (!res.success) return res;
-    appendAudit(body.actor || 'system', body.key ? '编辑组织' : '新增组织', body.title);
-    return { success: true, data: { tree: res.tree } };
+    appendAudit(meta.actor, body.key ? '编辑组织' : '新增组织', body.title);
+    return { success: true, data: { tree: getOrgTreeForActor(meta.actor, meta.access) } };
   },
 
-  checkDeleteOrg({ pathParams = {} }: Ctx) {
+  checkDeleteOrg({ pathParams = {}, params = {} }: Ctx) {
     const key = String(pathParams.key || '');
+    const meta = getActorMeta({ params });
+    if (!getOrgKeysForActor(meta.actor, meta.access).has(key)) {
+      return { success: true, data: { canDelete: false, reason: '不能管理其他公司的组织' } };
+    }
     const res = checkOrgNodeDeletable(key);
     return { success: true, data: res };
   },
 
   deleteOrg({ pathParams = {}, data }: Ctx) {
-    const key = pathParams.key;
-    const body = (data || {}) as { actor?: string };
-    const res = deleteOrgNode(String(key));
+    const key = String(pathParams.key || '');
+    const body = (data || {}) as { actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
+    if (!getOrgKeysForActor(meta.actor, meta.access).has(key)) {
+      return { success: false, errorMessage: '不能管理其他公司的组织' };
+    }
+    const res = deleteOrgNode(key);
     if (!res.success) return res;
-    appendAudit(body.actor || 'system', '删除组织', key);
-    return { success: true, data: { tree: res.tree } };
+    appendAudit(meta.actor, '删除组织', key);
+    return { success: true, data: { tree: getOrgTreeForActor(meta.actor, meta.access) } };
   },
 
   listOrgPersons({ params = {} }: Ctx) {
+    const meta = getActorMeta({ params });
     const orgKey = String(params.orgKey || '');
-    let list = getOrgPersons();
+    const visibleKeys = getOrgKeysForActor(meta.actor, meta.access);
+    let list = getOrgPersons().filter((p) => visibleKeys.has(p.orgKey));
     if (orgKey) {
       const keys = new Set(collectOrgSubtreeKeys(orgKey));
       list = list.filter((p) => keys.has(p.orgKey));
     }
+    list = list.map((person) => {
+      const user = person.userId ? getUsers().find((u) => u.id === person.userId) : findUserByUsername(person.username || '');
+      return user
+        ? { ...person, userId: user.id, username: user.username, companyId: user.companyId, roleId: user.roleId, approverIds: user.approverIds, allowSelfApprove: user.allowSelfApprove, accountStatus: user.status, status: user.status === '启用' ? '在职' : '离职' }
+        : person;
+    });
     const { keyword, name, phone, status, current = 1, pageSize = 10 } = params;
     const kw = String(keyword || name || '').trim();
     if (kw) {
@@ -416,35 +527,97 @@ export const systemAdminHandlers = {
   },
 
   upsertOrgPerson({ data, pathParams = {} }: Ctx) {
-    const body = (data || {}) as {
+    const body = (data || {}) as Partial<OrgPerson> & Omit<Partial<SystemUser>, 'status'> & {
       id?: string;
-      orgKey?: string;
-      name?: string;
-      phone?: string;
-      role?: string;
       status?: '在职' | '离职';
+      accountStatus?: '启用' | '停用';
       actor?: string;
+      actorAccess?: string;
     };
-    const id = body.id || pathParams.id;
+    const meta = getActorMeta({ data: body });
+    const id = String(body.id || pathParams.id || '');
+    const orgKey = String(body.orgKey || '').trim();
+    const visibleKeys = getOrgKeysForActor(meta.actor, meta.access);
+    if (!orgKey || !visibleKeys.has(orgKey)) {
+      return { success: false, errorMessage: '只能管理当前公司组织下的人员' };
+    }
+    const companyId = orgKey === 'system-level' ? undefined : getOrgCompanyId(orgKey);
+    const currentPerson = id ? getOrgPersons().find((p) => p.id === id) : undefined;
+    const currentUser = currentPerson?.userId
+      ? getUsers().find((u) => u.id === currentPerson.userId)
+      : findUserByUsername(currentPerson?.username || '');
+    let userId = currentUser?.id;
+    let username = currentUser?.username;
+    if (body.username || currentUser) {
+      const userPayload = {
+        username: String(body.username || username || ''),
+        name: String(body.name || ''),
+        password: body.password,
+        companyId,
+        departmentId: orgKey,
+        roleId: body.roleId,
+        allowSelfApprove: body.allowSelfApprove,
+        status: body.accountStatus === '停用' || body.status === '离职' ? '停用' : '启用',
+        actor: meta.actor,
+        actorAccess: meta.access,
+      } as any;
+      const userRes = currentUser
+        ? systemAdminHandlers.updateUser({ pathParams: { id: currentUser.id }, data: userPayload })
+        : systemAdminHandlers.createUser({ data: userPayload });
+      if (userRes?.success === false) return userRes;
+      const savedUser = userRes.data as SystemUser;
+      userId = savedUser.id;
+      username = savedUser.username;
+    }
     const res = saveOrgPerson({
-      id,
-      orgKey: String(body.orgKey || ''),
-      name: String(body.name || ''),
+      id: id || undefined,
+      orgKey,
+      name: String(body.name || currentUser?.name || ''),
       phone: String(body.phone || ''),
       role: String(body.role || ''),
       status: body.status === '离职' ? '离职' : '在职',
     });
     if (!res.success) return res;
-    appendAudit(body.actor || 'system', id ? '编辑组织人员' : '新增组织人员', body.name);
+    const list = getOrgPersons().map((person) =>
+      person.id === (id || getOrgPersons()[0]?.id) && (userId || username)
+        ? {
+            ...person,
+            userId,
+            username,
+            roleId: body.roleId || currentUser?.roleId,
+            allowSelfApprove:
+              typeof body.allowSelfApprove === 'boolean'
+                ? body.allowSelfApprove
+                : currentUser?.allowSelfApprove,
+          }
+        : person,
+    );
+    saveOrgPersons(list);
+    appendAudit(meta.actor, id ? '编辑组织人员' : '新增组织人员', body.name);
     return { success: true };
   },
 
   deleteOrgPerson({ pathParams = {}, data }: Ctx) {
     const id = String(pathParams.id || '');
-    const body = (data || {}) as { actor?: string };
+    const body = (data || {}) as { actor?: string; actorAccess?: string };
+    const meta = getActorMeta({ data: body });
+    const person = getOrgPersons().find((p) => p.id === id);
+    if (!person || !getOrgKeysForActor(meta.actor, meta.access).has(person.orgKey)) {
+      return { success: false, errorMessage: '不能删除其他公司的人员' };
+    }
+    const linkedUser = person.userId
+      ? getUsers().find((u) => u.id === person.userId)
+      : findUserByUsername(person.username || '');
+    if (linkedUser) {
+      const userRes = systemAdminHandlers.deleteUser({
+        pathParams: { id: linkedUser.id },
+        data: { actor: meta.actor, actorAccess: meta.access },
+      });
+      if (userRes?.success === false) return userRes;
+    }
     const res = removeOrgPerson(id);
     if (!res.success) return res;
-    appendAudit(body.actor || 'system', '删除组织人员', id);
+    appendAudit(meta.actor, '删除组织人员', id);
     return { success: true };
   },
 };

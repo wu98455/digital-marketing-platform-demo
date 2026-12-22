@@ -18,7 +18,7 @@ const KIND_META: Record<
   { label: string; listPath: string; api: string; tip: string }
 > = {
   product: {
-    label: '商品数据',
+    label: '商品标签',
     listPath: '/tag-center/product',
     api: '/api/customer-asset/products',
     tip: '商品标签可在本页直接手动打标。',
@@ -81,7 +81,7 @@ const EntityDetailPage: React.FC<Props> = ({ kind }) => {
         ],
         extra: (
           <Button type="primary" onClick={() => setPickerOpen(true)}>
-            打标
+            手动打标
           </Button>
         ),
       })}
@@ -112,7 +112,7 @@ const EntityDetailPage: React.FC<Props> = ({ kind }) => {
               <TagChips
                 tags={tags}
                 catalog={catalog}
-                emptyText="点击打标"
+                emptyText="点击手动打标"
                 onClick={() => setPickerOpen(true)}
               />
             </Space>
@@ -122,7 +122,7 @@ const EntityDetailPage: React.FC<Props> = ({ kind }) => {
       <TagPickerModal
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        title={`打标签 · ${data?.name || ''}`}
+        title={`手动打标 · ${data?.name || ''}`}
         catalog={catalog}
         mode="replace"
         value={tags}

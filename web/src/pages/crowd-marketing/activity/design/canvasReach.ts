@@ -1,7 +1,7 @@
 /**
  * 画布触达身份：触达名称（用户填）+ 触达 ID（有名称时按活动 ID+节点 ID 生成）
  * 多触达时名称必填；触达 ID 仅为后台唯一字段标记（允许同名名称），不在配置表单用控件展示。
- * 执行结果 Tab/列表以触达名称展示，ID 仅悬停关联；底座回写用 baseBatchKey→batch_biz_id。
+ * 运行结果 Tab/列表以触达名称展示，ID 仅悬停关联；底座回写用 baseBatchKey→batch_biz_id。
  *
  * ---------------------------------------------------------------------------
  * 【底座协议 · Demo 占位】底座尚未建设，以下字段名为前端/对接约定的临时命名，
@@ -15,11 +15,14 @@
  *   - 【约束】最少约 5 分钟回执一次；单次最多 200 条
  *   - send_status：SUCCESS | FAIL | PENDING（占位枚举）
  *   - fail_code：失败时可选，占位映射见 BASE_RECEIPT_FAIL_CODES
- *   - 重试规则：FAIL 且未达 smsMaxSend → 再发；SUCCESS → 停；PENDING → 等下次回执
+ *   - 失败重发：FAIL 且未达 smsMaxSend（失败重发上限）→ 再发；SUCCESS → 停；PENDING → 等下次回执
  *
  * 通道边界：
- *   - 走底座 + batch_biz_id：发短信、小程序发券/发优惠券、加积分
- *   - 不走底座：企微发消息（二期）→ 单独接企微官方/中台企微接口，不传 batch_biz_id
+ *   - 走底座 + batch_biz_id：发短信、小程序发券、加积分、充值、订阅消息推送
+ *   - 订阅消息推送：经微信小程序下发，前端仅存平台与模板 ID，字段值由底座包装后下发
+ *
+ * 【已下线】企微发消息：触达方式已从画布工具箱移除；加载旧画布时按 isWecomNode 清理节点并桥接上下游，
+ * 下列常量与 isWecomNode 仅用于该兼容清理，不得再用于新增节点。
  * ---------------------------------------------------------------------------
  */
 
@@ -54,34 +57,40 @@ export const BASE_RECEIPT_FAIL_CODES: Record<
   E_UNKNOWN: { label: '未知失败', retryable: true },
 };
 
-/** 需向底座传 batch_biz_id 的触达节点名（企微除外） */
+/** 需向底座传 batch_biz_id 的触达节点名 */
 export const BASE_BATCH_CHANNEL_NAMES = [
   '发短信',
   '小程序发券',
-  '发优惠券',
   '加积分',
+  '充值',
+  '订阅消息推送',
 ] as const;
 
 export function usesBaseBatchKey(nodeName: string): boolean {
   return (BASE_BATCH_CHANNEL_NAMES as readonly string[]).includes(nodeName);
 }
 
-/** 画布展示名（二期能力） */
-export const WECOM_NODE_NAME = '企微发消息（二期）';
-/** 兼容旧画布未带「（二期）」的节点名 */
+/** 【已下线】仅用于识别旧画布里的企微节点 */
+export const WECOM_NODE_NAME = '企微发消息（规划中）';
+/** 【已下线】兼容旧画布裸名 */
 export const WECOM_NODE_NAME_LEGACY = '企微发消息';
+/** 【已下线】兼容曾用「（二期）」后缀的画布 */
+export const WECOM_NODE_NAME_LEGACY_PHASE2 = '企微发消息（二期）';
 
 export function isWecomNode(name?: string): boolean {
-  return name === WECOM_NODE_NAME || name === WECOM_NODE_NAME_LEGACY;
+  return (
+    name === WECOM_NODE_NAME ||
+    name === WECOM_NODE_NAME_LEGACY ||
+    name === WECOM_NODE_NAME_LEGACY_PHASE2
+  );
 }
 
 export const REACH_NODE_NAMES = [
   '发短信',
-  WECOM_NODE_NAME,
-  WECOM_NODE_NAME_LEGACY,
   '小程序发券',
-  '发优惠券',
   '加积分',
+  '充值',
+  '订阅消息推送',
 ] as const;
 
 export type ReachNodeLike = {

@@ -3,6 +3,7 @@ import {
   formatConditionsReadable,
   summarizeDimFilters,
 } from '../src/utils/tagRuleTypes';
+import { PRODUCT_SKU_TOTALS } from '../src/utils/productSkuStats';
 
 const topicCampaigns = [
   {
@@ -260,7 +261,7 @@ const shopTags = Array.from({ length: 12 }).map((_, i) => ({
     ['亲子家庭', '复购顾客', '高价值会员', '节庆礼赠', '景区打卡', '新客礼遇'][i % 6] +
     (i > 5 ? `-${i}` : ''),
   type: ['手工标签', '规则标签'][i % 2],
-  group: ['惠游重庆', '国企优品', '文旅惠', '重庆文旅集团大会员'][i % 4],
+  group: ['惠游重庆', '国企优品', '文旅荟', '重庆文旅集团大会员'][i % 4],
   operateType: ['自营', '三方'][i % 2],
   syncStatus: ['未同步', '同步成功', '未同步'][i % 3],
   desc: ['消费偏好客群识别', '新客识别', '沉默客召回', '营销互动识别'][i % 4],
@@ -298,9 +299,9 @@ const importBatches = Array.from({ length: 8 }).map((_, i) => ({
   id: `ib${i + 1}`,
   batchNo: `IMP202607${String(10 + i).padStart(2, '0')}`,
   level: ['店铺标签', '全渠道标签'][i % 2],
-  platform: ['全部平台', '文旅惠', '惠游重庆'][i % 3],
+  platform: ['全部平台', '文旅荟', '惠游重庆'][i % 3],
   store: ['乐和乐都旗舰店', '惠游重庆', '--'][i % 3],
-  group: ['惠游重庆', '国企优品', '文旅惠', '重庆文旅集团大会员'][i % 4],
+  group: ['惠游重庆', '国企优品', '文旅荟', '重庆文旅集团大会员'][i % 4],
   matchKey: ['手机号', '全渠道客户ID', '平台账号'][i % 3],
   status: ['成功', '失败', '处理中', '成功'][i % 4],
   successCount: 100 + i * 10,
@@ -329,7 +330,7 @@ const products = Array.from({ length: 20 }).map((_, i) => ({
     '重宾粽礼寻香蒲',
   ][i % 16],
   sku: `SKU${10000 + i}`,
-  platform: ['惠游重庆', '国企优品', '文旅惠'][i % 3],
+  platform: ['惠游重庆', '国企优品', '文旅荟'][i % 3],
   store: ['惠游重庆', '国企优品', '乐和乐都旗舰店'][i % 3],
   status: ['上架', '下架'][i % 2],
   category: ['门票', '住宿', '服务', '零售'][i % 4],
@@ -403,7 +404,7 @@ export default {
         ...c,
         oneId: (c as any).oneId || `OID20260812${String(idx + 1).padStart(4, '0')}`,
         centers: (c as any).centers || [
-          ['长寿工惠', '山城工惠', '国企优品', '文旅惠'][idx % 4],
+          ['长寿工惠', '山城工惠', '国企优品', '文旅荟'][idx % 4],
         ],
         tagInstances: storeTags,
         tags: Object.keys(tagGroups).map((group) => ({ group, tags: tagGroups[group] })),
@@ -471,11 +472,14 @@ export default {
   },
   'GET /api/customer-asset/customers/:id': (req: Request, res: Response) => {
     const item = customers.find((c) => c.id === req.params.id) || customers[0];
+    const { memberTagStore } = require('./tagStore') as typeof import('./tagStore');
+    const storeTags = memberTagStore[item.id] || [];
     res.json({
       success: true,
       data: {
         ...item,
         customerIdFull: item.customerId,
+        tagInstances: storeTags,
         customTags: [
           { group: '基础属性', tags: ['VIP001会员'] },
           { group: '消费类', tags: ['近90天订单金额大于等于500'] },
@@ -527,7 +531,7 @@ export default {
             activityId: 'ACT202604',
             activityName: '高价值客户专属礼',
             crowdName: '国企优品高价值客户',
-            channel: '企微发消息（二期）',
+            channel: '企微发消息（规划中）',
             result: '成功',
             executedAt: '2026-06-20 11:00:00',
           },
@@ -832,7 +836,7 @@ export default {
           name: c.name || ['张三', '李四', '王五', '赵六', '钱七'][i % 5],
           phone: c.phone,
           phoneMasked: c.phoneMasked,
-          centers: [['长寿工惠', '山城工惠', '国企优品', '文旅惠'][i % 4]],
+          centers: [['长寿工惠', '山城工惠', '国企优品', '文旅荟'][i % 4]],
           source:
             i % 3 === 0 ? '标签圈选' : i % 3 === 1 ? '维度筛选' : '标签+维度',
         })),
@@ -905,10 +909,10 @@ export default {
     res.json({
       success: true,
       data: {
-        productCount: 128,
-        skuCount: 356,
-        productTotal: 128,
-        skuTotal: 356,
+        productCount: PRODUCT_SKU_TOTALS.productCount,
+        skuCount: PRODUCT_SKU_TOTALS.skuCount,
+        productTotal: PRODUCT_SKU_TOTALS.productCount,
+        skuTotal: PRODUCT_SKU_TOTALS.skuCount,
       },
     });
   },

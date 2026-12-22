@@ -1,8 +1,16 @@
 import { PageContainer, ProDescriptions, ProTable } from '@ant-design/pro-components';
 import { history, request, useLocation, useParams } from '@umijs/max';
-import { Card, Col, Empty, Row, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { Button, Card, Checkbox, Col, Empty, Input, Modal, Row, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, message } from 'antd';
+import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { CUSTOMER_TAG_CATALOG, TagChips, flattenGroups, useTagCatalog } from '@/components/Tagging';
+import {
+  CUSTOMER_TAG_CATALOG,
+  TagChips,
+  flattenGroups,
+  sortTagsByTaggedAtDesc,
+  useTagCatalog,
+  type TagItem,
+} from '@/components/Tagging';
 import { MaskedPhone, MaskedPhoneScope } from '@/components/MaskedPhone';
 import TitleWithTip from '@/components/TitleWithTip';
 import { MARKETING_CENTERS } from '@/utils/centers';
@@ -11,15 +19,28 @@ import { pageHeader } from '@/utils/pageHeader';
 import EditCustomerTagsModal, {
   type TagGroup,
 } from '../components/EditCustomerTagsModal';
+import {
+  createManualMemberTagDefinition,
+  deleteManualMemberTag,
+  getManualMemberTags,
+  listManualMemberTagDefinitions,
+  setManualMemberTags,
+} from '@/utils/entityTagStore';
 
-type HitTag = { group: string; tag: string };
+type HitTag = { group: string; tag: string; taggedAt?: string };
+
+/** 分类侧栏用：每组内标签带打标时间，便于组内按时间倒序 */
+type HitTagGroup = { group: string; tags: HitTag[] };
 
 type MarketingEvent = {
   activityId: string;
   activityName: string;
   crowdName: string;
   channel: string;
-  result: string;
+  touchStatus?: string;
+  visited?: string;
+  participated?: string;
+  converted?: string;
   executedAt: string;
 };
 
@@ -51,7 +72,12 @@ function orderPlatform(row: OrderRow) {
   return row.platform || row.store || '';
 }
 
-const TAG_GROUP_ORDER = CUSTOMER_TAG_CATALOG.map((g) => g.group);
+const TAG_GROUP_ORDER = (() => {
+  const groups = CUSTOMER_TAG_CATALOG.map((g) => g.group);
+  const secondaryIndex = groups.indexOf('二次打标');
+  groups.splice(secondaryIndex >= 0 ? secondaryIndex : groups.length, 0, '手动打标');
+  return groups;
+})();
 
 /** 详情内列表：默认展开 3 个常用筛选项 */
 const detailListSearch = {
@@ -73,19 +99,26 @@ const DYN_TYPE_ENUM = {
   等级: { text: '等级' },
 };
 
-function groupHitTags(hits: HitTag[]): TagGroup[] {
-  const map = new Map<string, string[]>();
+function groupHitTags(hits: HitTag[]): HitTagGroup[] {
+  const map = new Map<string, HitTag[]>();
   for (const g of TAG_GROUP_ORDER) map.set(g, []);
   for (const t of hits) {
     if (!map.has(t.group)) map.set(t.group, []);
     const list = map.get(t.group)!;
-    if (!list.includes(t.tag)) list.push(t.tag);
+    if (!list.some((x) => x.tag === t.tag)) list.push(t);
   }
-  return TAG_GROUP_ORDER.map((group) => ({ group, tags: map.get(group) || [] })).concat(
+  const ordered = TAG_GROUP_ORDER.map((group) => ({
+    group,
+    tags: sortTagsByTaggedAtDesc(map.get(group) || []),
+  })).concat(
     [...map.keys()]
       .filter((g) => !TAG_GROUP_ORDER.includes(g))
-      .map((group) => ({ group, tags: map.get(group) || [] })),
+      .map((group) => ({
+        group,
+        tags: sortTagsByTaggedAtDesc(map.get(group) || []),
+      })),
   );
+  return ordered;
 }
 
 const CustomerViewPage: React.FC = () => {
@@ -98,6 +131,14 @@ const CustomerViewPage: React.FC = () => {
   const [mainTab, setMainTab] = useState('tags');
   const [tagGroupKey, setTagGroupKey] = useState(TAG_GROUP_ORDER[0] || '行为类');
   const [tagEditOpen, setTagEditOpen] = useState(false);
+  const [manualTagOpen, setManualTagOpen] = useState(false);
+  const [manualTagSelectedIds, setManualTagSelectedIds] = useState<string[]>([]);
+  const [manualTagCenters, setManualTagCenters] = useState<string[]>([]);
+  const [manualTagSearch, setManualTagSearch] = useState('');
+  const [createManualTagOpen, setCreateManualTagOpen] = useState(false);
+  const [newManualTagName, setNewManualTagName] = useState('');
+  const [newManualTagDescription, setNewManualTagDescription] = useState('');
+  const [manualTagVersion, setManualTagVersion] = useState(0);
 
   const fromPlatformMembers =
     location.pathname.startsWith('/platform-members') ||
@@ -107,7 +148,7 @@ const CustomerViewPage: React.FC = () => {
     : '/customer-asset/customer-list';
   const crumbs = fromPlatformMembers
     ? [
-        { title: '平台会员', path: '/platform-members' },
+        { title: '会员资产', path: '/platform-members' },
         { title: '会员详情' },
       ]
     : [
@@ -123,27 +164,157 @@ const CustomerViewPage: React.FC = () => {
       .finally(() => setLoading(false));
   }, [id]);
 
+  /** 平台身份：平台取基本信息「平台」列，保证两处一致；只有文旅荟有会员等级，其余平台等级显示 - - */
+  const platformIdentities = useMemo(() => {
+    const centers: string[] = Array.from(
+      new Set((data?.centers || []).map((c: string) => String(c)).filter(Boolean)),
+    );
+    const known = new Map<string, { level?: string; memberId?: string }>(
+      (data?.platformMembers || []).map((row: { platform: string; level?: string; memberId?: string }) => [
+        row.platform,
+        row,
+      ]),
+    );
+    const platforms = centers.length ? centers : Array.from(known.keys());
+    const seed = String(data?.oneId || data?.id || 'member');
+    const hashId = (raw: string) => {
+      let h = 2166136261;
+      let out = '';
+      for (let i = 0; i < 32; i += 1) {
+        h = ((h ^ raw.charCodeAt(i % raw.length)) * 16777619) >>> 0;
+        out += (h % 16).toString(16);
+      }
+      return out;
+    };
+    return platforms.map((platform) => {
+      const hit = known.get(platform);
+      return {
+        platform,
+        level:
+          platform === '文旅荟'
+            ? hit?.level ||
+              ['雾都新手', '火锅英雄', '桥都行者', '山城游侠', '8D宗师'][
+                parseInt(hashId(seed).slice(0, 2), 16) % 5
+              ]
+            : '- -',
+        memberId: hit?.memberId || hashId(`${seed}-${platform}`),
+      };
+    });
+  }, [data]);
+
   const customTags: TagGroup[] = data?.customTags || [];
   const hitTags: HitTag[] =
     data?.tagInstances?.length > 0
-      ? data.tagInstances.map((t: { group: string; tag: string }) => ({
-          group: t.group,
-          tag: t.tag,
-        }))
+      ? data.tagInstances.map(
+          (t: { group: string; tag: string; taggedAt?: string }) => ({
+            group: t.group,
+            tag: t.tag,
+            taggedAt: t.taggedAt,
+          }),
+        )
       : flattenGroups(customTags);
 
-  const tagGroups = useMemo(() => groupHitTags(hitTags), [hitTags]);
+  const manualTags = useMemo(
+    () => (id ? getManualMemberTags(id) : []),
+    [id, manualTagVersion],
+  );
+  const manualTagDefinitions = useMemo(
+    () => listManualMemberTagDefinitions(),
+    [manualTagVersion],
+  );
+  const filteredManualTagDefinitions = useMemo(() => {
+    const keyword = manualTagSearch.trim().toLocaleLowerCase();
+    if (!keyword) return manualTagDefinitions;
+    return manualTagDefinitions.filter(
+      (tag) =>
+        tag.name.toLocaleLowerCase().includes(keyword) ||
+        tag.description.toLocaleLowerCase().includes(keyword),
+    );
+  }, [manualTagDefinitions, manualTagSearch]);
+  const tagGroups = useMemo(
+    () =>
+      groupHitTags([
+        ...hitTags,
+        ...manualTags.map((tag) => ({
+          group: '手动打标',
+          tag: tag.name,
+          taggedAt: tag.assignedAt,
+        })),
+      ]),
+    [hitTags, manualTags],
+  );
   const activeTagGroup =
     tagGroups.find((g) => g.group === tagGroupKey) || tagGroups[0];
 
+  const activeGroupChips: TagItem[] = useMemo(
+    () =>
+      (activeTagGroup?.tags || []).map((t) => ({
+        group: activeTagGroup!.group,
+        tag: t.tag,
+        taggedAt: t.taggedAt,
+      })),
+    [activeTagGroup],
+  );
+
   const editTagValue: TagGroup[] = useMemo(() => {
     if (customTags.length) return customTags;
-    return tagGroups.filter((g) => g.tags.length);
+    return tagGroups
+      .filter((g) => g.tags.length)
+      .map((g) => ({ group: g.group, tags: g.tags.map((t) => t.tag) }));
   }, [customTags, tagGroups]);
 
   const oneId =
     data?.oneId ||
     `OID20260812${String(id || '').replace(/\D/g, '').padStart(4, '0')}`;
+
+  /** 手动打标可选平台 = 当前会员实际所属平台 */
+  const memberCenters = useMemo(
+    () => Array.from(new Set((data?.centers || []).filter(Boolean) as string[])),
+    [data],
+  );
+
+  const openManualTagModal = () => {
+    setManualTagSelectedIds(manualTags.map((tag) => tag.id));
+    setManualTagCenters(memberCenters.length === 1 ? memberCenters : []);
+    setManualTagSearch('');
+    setManualTagOpen(true);
+  };
+
+  const createManualTag = () => {
+    const normalizedName = newManualTagName.trim().toLocaleLowerCase();
+    if (flattenGroups(catalog).some((tag) => tag.tag.toLocaleLowerCase() === normalizedName)) {
+      message.warning('该名称已被其他会员标签使用');
+      return;
+    }
+    const result = createManualMemberTagDefinition({
+      name: newManualTagName,
+      description: newManualTagDescription,
+    });
+    if (result.error || !result.item) {
+      message.warning(result.error || '新增手动标签失败');
+      return;
+    }
+    setManualTagSelectedIds((prev) => [...new Set([...prev, result.item!.id])]);
+    setManualTagVersion((value) => value + 1);
+    setCreateManualTagOpen(false);
+    setNewManualTagName('');
+    setNewManualTagDescription('');
+    message.success('已新增手动标签，并加入当前选择');
+  };
+
+  const submitManualTags = () => {
+    if (!id) return;
+    const existingIds = manualTags.map((tag) => tag.id);
+    const newlyAdded = manualTagSelectedIds.filter((tagId) => !existingIds.includes(tagId));
+    if (newlyAdded.length && !manualTagCenters.length) {
+      message.warning('请选择打标平台');
+      return;
+    }
+    setManualMemberTags(String(id), manualTagSelectedIds, manualTagCenters);
+    setManualTagOpen(false);
+    setManualTagVersion((value) => value + 1);
+    message.success('已更新当前会员的手动标签');
+  };
 
   return (
     <PageContainer
@@ -170,7 +341,6 @@ const CustomerViewPage: React.FC = () => {
                 />
               </MaskedPhoneScope>
             </ProDescriptions.Item>
-            <ProDescriptions.Item label="用户类型">{data?.userType || '-'}</ProDescriptions.Item>
             <ProDescriptions.Item
               label={
                 <TitleWithTip title="下单数量" tip="该用户在所有平台的订单总和" />
@@ -208,14 +378,8 @@ const CustomerViewPage: React.FC = () => {
             >
               {data?.registeredAt || '-'}
             </ProDescriptions.Item>
-            <ProDescriptions.Item label="性别">{data?.gender || '未知'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="年龄">{data?.age ?? '-'}</ProDescriptions.Item>
-            <ProDescriptions.Item label="生日">{data?.birthday || '-'}</ProDescriptions.Item>
             <ProDescriptions.Item label="平台">
               {(data?.centers || []).join('、') || '-'}
-            </ProDescriptions.Item>
-            <ProDescriptions.Item label="省市区" span={3}>
-              {[data?.province, data?.city, data?.district].filter(Boolean).join(' / ') || '-'}
             </ProDescriptions.Item>
           </ProDescriptions>
 
@@ -259,21 +423,84 @@ const CustomerViewPage: React.FC = () => {
               <Col span={19}>
                 <Card
                   size="small"
-                  title={activeTagGroup?.group || '标签'}
+                  title={
+                    <TitleWithTip
+                      title={activeTagGroup?.group || '标签'}
+                      tip="本分类下按打标时间排列：左边最新，右边较早；一行排满后自动换行。"
+                    />
+                  }
                   extra={
-                    fromPlatformMembers ? null : (
+                    activeTagGroup?.group === '手动打标' ? (
+                      <a onClick={openManualTagModal}>手动打标</a>
+                    ) : fromPlatformMembers ? null : (
                       <a onClick={() => setTagEditOpen(true)}>编辑标签</a>
                     )
                   }
                 >
-                  {activeTagGroup?.tags?.length ? (
+                  {activeTagGroup?.group === '手动打标' ? (
+                    manualTags.length ? (
+                      <Space size={[8, 8]} wrap style={{ width: '100%' }}>
+                        {manualTags.map((tag) => (
+                          <Tooltip
+                            key={tag.id}
+                            title={
+                              <div>
+                                <div>{tag.description || '暂无描述'}</div>
+                                <div>
+                                  打标平台：
+                                  {tag.centers?.length
+                                    ? tag.centers.join('、')
+                                    : (data?.centers || []).join('、') || '—'}
+                                </div>
+                              </div>
+                            }
+                          >
+                            <Tag
+                              color="blue"
+                              closable
+                              style={{ cursor: 'pointer' }}
+                              onClick={() =>
+                                history.push(
+                                  `/tag-center/detail/${encodeURIComponent('手动打标')}/${encodeURIComponent(tag.name)}`,
+                                )
+                              }
+                              onClose={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                Modal.confirm({
+                                  title: `从当前会员移除「${tag.name}」？`,
+                                  content: '只解除该会员与标签的关联，不会删除标签定义，也不影响其他会员。',
+                                  okText: '确认移除',
+                                  cancelText: '取消',
+                                  okButtonProps: { danger: true },
+                                  onOk: () => {
+                                    deleteManualMemberTag(String(id), tag.id);
+                                    setManualTagVersion((value) => value + 1);
+                                    message.success('已从当前会员移除手动标签');
+                                  },
+                                });
+                              }}
+                            >
+                              {tag.name}
+                            </Tag>
+                          </Tooltip>
+                        ))}
+                      </Space>
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无手动标签" />
+                    )
+                  ) : activeGroupChips.length ? (
                     <TagChips
-                      tags={activeTagGroup.tags.map((tag) => ({
-                        group: activeTagGroup.group,
-                        tag,
-                      }))}
+                      tags={activeGroupChips}
                       catalog={catalog}
-                      maxVisible={99}
+                      onTagClick={(item) =>
+                        history.push(
+                          `/tag-center/detail/${encodeURIComponent(item.group)}/${encodeURIComponent(item.tag)}`,
+                        )
+                      }
+                      maxVisible={999}
+                      hideMore
+                      maxWidth={false}
                     />
                   ) : (
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无标签" />
@@ -313,30 +540,18 @@ const CustomerViewPage: React.FC = () => {
                   valueEnum: {
                     不限: { text: '不限' },
                     短信: { text: '短信' },
-                    站内信: { text: '站内信' },
                     小程序发券: { text: '小程序发券' },
-                    发优惠券: { text: '发优惠券' },
-                    企微发消息: { text: '企微发消息' },
-                    '企微发消息（二期）': { text: '企微发消息（二期）' },
-                  },
-                },
-                {
-                  title: '触达结果',
-                  dataIndex: 'resultFilter',
-                  hideInTable: true,
-                  valueType: 'select',
-                  initialValue: '不限',
-                  valueEnum: {
-                    不限: { text: '不限' },
-                    成功: { text: '成功' },
-                    失败: { text: '失败' },
-                    未触达: { text: '未触达' },
+                    小程序发券: { text: '小程序发券' },
+                    加积分: { text: '加积分' },
+                    充值: { text: '充值' },
+                    订阅消息推送: { text: '订阅消息推送' },
                   },
                 },
                 {
                   title: '活动名称',
                   dataIndex: 'activityName',
                   search: false,
+                  ellipsis: true,
                   render: (_, row) => (
                     <a
                       onClick={() =>
@@ -347,34 +562,18 @@ const CustomerViewPage: React.FC = () => {
                     </a>
                   ),
                 },
-                { title: '目标人群', dataIndex: 'crowdName', search: false, ellipsis: true },
                 {
                   title: '触达渠道',
                   dataIndex: 'channelDisplay',
                   search: false,
-                  width: 120,
+                  width: 132,
                   render: (_, row) => row.channel,
                 },
-                {
-                  title: '触达结果',
-                  dataIndex: 'result',
-                  search: false,
-                  width: 90,
-                  render: (_, row) => (
-                    <Tag
-                      color={
-                        row.result === '成功'
-                          ? 'success'
-                          : row.result === '失败'
-                            ? 'error'
-                            : 'default'
-                      }
-                    >
-                      {row.result}
-                    </Tag>
-                  ),
-                },
-                { title: '执行时间', dataIndex: 'executedAt', search: false, width: 170 },
+                { title: '会员触达状态', dataIndex: 'touchStatus', search: false, width: 132, render: (value) => <Tag color={value === '已触达' ? 'success' : 'default'}>{value || '未触达'}</Tag> },
+                { title: '是否访问', dataIndex: 'visited', search: false, width: 100, render: (value) => value || '否' },
+                { title: '是否参与', dataIndex: 'participated', search: false, width: 100, render: (value) => value || '否' },
+                { title: '是否转化', dataIndex: 'converted', search: false, width: 100, render: (value) => value || '否' },
+                { title: '运行时间', dataIndex: 'executedAt', search: false, width: 176 },
               ]}
             />
           )}
@@ -418,10 +617,14 @@ const CustomerViewPage: React.FC = () => {
                   valueEnum: DYN_TYPE_ENUM,
                 },
                 {
-                  title: '时间',
+                  title: '时间（最近30天）',
                   dataIndex: 'timeRange',
                   hideInTable: true,
                   valueType: 'dateRange',
+                  fieldProps: {
+                    disabledDate: (current: dayjs.Dayjs) =>
+                      current.isBefore(dayjs().subtract(30, 'day'), 'day') || current.isAfter(dayjs(), 'day'),
+                  },
                 },
                 { title: '关键词', dataIndex: 'keyword', hideInTable: true },
                 { title: '时间', dataIndex: 'time', hideInSearch: true, width: 170 },
@@ -459,10 +662,19 @@ const CustomerViewPage: React.FC = () => {
               options={false}
               pagination={false}
               rowKey={(r) => `${r.platform}-${r.memberId}`}
-              dataSource={data?.platformMembers || []}
+              dataSource={platformIdentities}
               columns={[
                 { title: '平台', dataIndex: 'platform' },
-                { title: '会员等级', dataIndex: 'level', width: 120 },
+                {
+                  title: (
+                    <TitleWithTip
+                      title="会员等级"
+                      tip="只有文旅荟平台有会员等级；其他平台显示 - -，同一会员存在多个平台身份时按平台逐行展示。"
+                    />
+                  ),
+                  dataIndex: 'level',
+                  width: 120,
+                },
                 {
                   title: '会员ID',
                   dataIndex: 'memberId',
@@ -479,7 +691,7 @@ const CustomerViewPage: React.FC = () => {
                   ),
                 },
               ]}
-              locale={{ emptyText: '暂无平台会员信息' }}
+              locale={{ emptyText: '暂无会员资产信息' }}
             />
           )}
 
@@ -594,6 +806,124 @@ const CustomerViewPage: React.FC = () => {
           )}
         </Spin>
       </div>
+
+      <Modal
+        open={manualTagOpen}
+        title={
+          <TitleWithTip
+            title="手动打标"
+            tip="选择要关联到当前会员的手动标签；取消勾选会从当前会员移除，不影响其他会员。打标时选择的平台即为该标签在该会员上的归属平台。"
+          />
+        }
+        okText="保存"
+        cancelText="取消"
+        onOk={submitManualTags}
+        onCancel={() => setManualTagOpen(false)}
+        destroyOnClose
+      >
+        <div style={{ marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span style={{ fontWeight: 500 }}>
+            <span style={{ color: '#ff4d4f', marginRight: 4 }}>*</span>打标平台
+          </span>
+          <Checkbox
+            checked={memberCenters.length > 0 && manualTagCenters.length === memberCenters.length}
+            indeterminate={
+              manualTagCenters.length > 0 && manualTagCenters.length < memberCenters.length
+            }
+            onChange={(event) =>
+              setManualTagCenters(event.target.checked ? [...memberCenters] : [])
+            }
+          >
+            全选（共 {memberCenters.length} 个）
+          </Checkbox>
+        </div>
+        <Select
+          mode="multiple"
+          allowClear
+          style={{ width: '100%', marginBottom: 16 }}
+          value={manualTagCenters}
+          onChange={(next) => setManualTagCenters(next)}
+          options={memberCenters.map((center) => ({ label: center, value: center }))}
+          placeholder="请选择该标签归属的平台（可多选）"
+          maxTagCount="responsive"
+        />
+        <Input.Search
+          allowClear
+          value={manualTagSearch}
+          onChange={(event) => setManualTagSearch(event.target.value)}
+          placeholder="搜索手动标签名称或描述"
+        />
+        <div style={{ marginTop: 16, maxHeight: 300, overflowY: 'auto' }}>
+          {filteredManualTagDefinitions.length ? (
+            <Space size={[8, 8]} wrap>
+              {filteredManualTagDefinitions.map((tag) => {
+                const checked = manualTagSelectedIds.includes(tag.id);
+                return (
+                  <Tooltip key={tag.id} title={tag.description || undefined}>
+                    <Tag.CheckableTag
+                      checked={checked}
+                      onChange={(nextChecked) =>
+                        setManualTagSelectedIds((prev) =>
+                          nextChecked
+                            ? [...new Set([...prev, tag.id])]
+                            : prev.filter((id) => id !== tag.id),
+                        )
+                      }
+                      style={{
+                        margin: 0,
+                        padding: '4px 10px',
+                        border: checked ? '1px solid #1677ff' : '1px solid rgba(127,127,127,0.3)',
+                        borderRadius: 16,
+                      }}
+                    >
+                      {tag.name}
+                    </Tag.CheckableTag>
+                  </Tooltip>
+                );
+              })}
+            </Space>
+          ) : (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={manualTagDefinitions.length ? '没有匹配的手动标签' : '暂无手动标签，请先新增'}
+            />
+          )}
+        </div>
+        <Space style={{ marginTop: 12 }}>
+          <Button type="link" style={{ paddingInline: 0 }} onClick={() => setCreateManualTagOpen(true)}>
+            新增手动标签
+          </Button>
+          <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
+            新增后会进入会员标签列表的「手动打标」分类
+          </span>
+        </Space>
+      </Modal>
+      <Modal
+        open={createManualTagOpen}
+        title="新增手动标签"
+        okText="新增并选中"
+        cancelText="取消"
+        onOk={createManualTag}
+        onCancel={() => setCreateManualTagOpen(false)}
+        destroyOnClose
+      >
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>标签名称</div>
+        <Input
+          maxLength={60}
+          value={newManualTagName}
+          onChange={(event) => setNewManualTagName(event.target.value)}
+          placeholder="请输入标签名称"
+          style={{ marginBottom: 16 }}
+        />
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>描述</div>
+        <Input.TextArea
+          maxLength={200}
+          value={newManualTagDescription}
+          onChange={(event) => setNewManualTagDescription(event.target.value)}
+          placeholder="请输入标签描述（选填）"
+          rows={3}
+        />
+      </Modal>
 
       <EditCustomerTagsModal
         open={tagEditOpen}

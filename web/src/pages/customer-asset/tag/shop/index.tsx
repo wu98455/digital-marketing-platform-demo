@@ -14,6 +14,7 @@ import { Alert, Button, Card, Col, Modal, Row, Space, Tree, Upload, message } fr
 import React, { useRef, useState } from 'react';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
 
+import { displayUserName } from '@/utils/userDisplay';
 type TagItem = {
   id: string;
   name: string;
@@ -47,7 +48,7 @@ const treeData = [
     title: '全部',
     key: '全部',
     children: [
-      { title: '文旅惠', key: '文旅惠' },
+      { title: '文旅荟', key: '文旅荟' },
       { title: '惠游重庆', key: '惠游重庆' },
       { title: '国企优品', key: '国企优品' },
       { title: '重庆文旅集团大会员', key: '重庆文旅集团大会员' },
@@ -70,7 +71,7 @@ const ShopTagPage: React.FC = () => {
   const [currentRow, setCurrentRow] = useState<TagItem>();
   const [templateKey, setTemplateKey] = useState<string>('mother');
 
-  const groupOptions = ['文旅惠', '惠游重庆', '国企优品', '重庆文旅集团大会员'];
+  const groupOptions = ['文旅荟', '惠游重庆', '国企优品', '重庆文旅集团大会员'];
 
   const columns: ProColumns<TagItem>[] = [
     { title: '标签ID', dataIndex: 'tagId', hideInTable: true },
@@ -106,19 +107,27 @@ const ShopTagPage: React.FC = () => {
         transform: (value) => ({ createdStart: value?.[0], createdEnd: value?.[1] }),
       },
     },
-    { title: '标签ID', dataIndex: 'id', search: false, width: 100 },
-    { title: '标签名称', dataIndex: 'name', search: false },
-    { title: '类型', dataIndex: 'type', search: false, width: 100 },
-    { title: '分组', dataIndex: 'group', search: false, width: 120 },
+    { title: '标签ID', dataIndex: 'id', search: false, width: 140, ellipsis: true },
+    { title: '标签名称', dataIndex: 'name', search: false, width: 180, ellipsis: true },
+    { title: '类型', dataIndex: 'type', search: false, width: 100, ellipsis: true },
+    { title: '分组', dataIndex: 'group', search: false, width: 120, ellipsis: true },
     {
       title: '经营类型',
       dataIndex: 'operateType',
       search: false,
       width: 100,
+      ellipsis: true,
       render: (_, row) => row.operateType || '自营',
     },
-    { title: '已打标人数', dataIndex: 'taggedCount', search: false, width: 110 },
-    { title: '创建人', dataIndex: 'creator', search: false, width: 110 },
+    { title: '已打标人数', dataIndex: 'taggedCount', search: false, width: 110, ellipsis: true },
+    {
+      title: '创建人',
+      dataIndex: 'creator',
+      search: false,
+      width: 110,
+      ellipsis: true,
+      render: (_, row) => displayUserName(row.creator) || '—',
+    },
     { title: '创建时间', dataIndex: 'createdAt', search: false, width: 170 },
     {
       title: '操作',
@@ -290,7 +299,7 @@ const ShopTagPage: React.FC = () => {
           <ProDescriptions.Item label="标签类型">{currentRow?.type}</ProDescriptions.Item>
           <ProDescriptions.Item label="所属分组">{currentRow?.group}</ProDescriptions.Item>
           <ProDescriptions.Item label="已打标人数">{currentRow?.taggedCount}</ProDescriptions.Item>
-          <ProDescriptions.Item label="创建人">{currentRow?.creator}</ProDescriptions.Item>
+          <ProDescriptions.Item label="创建人">{displayUserName(currentRow?.creator) || '—'}</ProDescriptions.Item>
           <ProDescriptions.Item label="创建时间">{currentRow?.createdAt}</ProDescriptions.Item>
           <ProDescriptions.Item label="权限控制">{currentRow?.perm || '--'}</ProDescriptions.Item>
           <ProDescriptions.Item label="有效期">{currentRow?.valid || '--'}</ProDescriptions.Item>
@@ -342,7 +351,7 @@ const ShopTagPage: React.FC = () => {
           label="平台"
           options={[
             { label: '全部平台', value: '全部平台' },
-            { label: '文旅惠', value: '文旅惠' },
+            { label: '文旅荟', value: '文旅荟' },
             { label: '惠游重庆', value: '惠游重庆' },
           ]}
         />
@@ -463,12 +472,12 @@ const ShopTagPage: React.FC = () => {
           name="platform"
           label="平台"
           options={[
-            { label: '文旅惠', value: '文旅惠' },
+            { label: '文旅荟', value: '文旅荟' },
             { label: '惠游重庆', value: '惠游重庆' },
             { label: '国企优品', value: '国企优品' },
             { label: '重庆文旅集团大会员', value: '重庆文旅集团大会员' },
           ]}
-          initialValue="文旅惠"
+          initialValue="文旅荟"
           rules={[{ required: true, message: '请选择平台' }]}
         />
         <div style={{ marginBottom: 8 }}>

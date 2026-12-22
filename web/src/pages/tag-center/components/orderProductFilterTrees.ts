@@ -1,5 +1,5 @@
 /**
- * 订单维 · 商品侧联级树（Demo 样例；后续随「商品数据」列表替换）
+ * 订单维 · 商品侧联级树（Demo 样例；后续随「商品标签」列表替换）
  * Cascader multiple：勾父=全选子级；部分子级=父级半选（Ant Design 默认行为）
  */
 
@@ -21,12 +21,53 @@ export const ORDER_PRODUCT_NAME_TREE: OrderCascaderNode[] = [
     ],
   },
   {
+    label: '乐和乐都门票',
+    value: '乐和乐都门票',
+    children: [
+      { label: '成人票', value: '成人票' },
+      { label: '儿童票', value: '儿童票' },
+      { label: '亲子票', value: '亲子票' },
+    ],
+  },
+  {
     label: '金刀峡门票',
     value: '金刀峡门票',
     children: [
       { label: '成人票', value: '成人票' },
       { label: '儿童票', value: '儿童票' },
       { label: '优待票', value: '优待票' },
+    ],
+  },
+  {
+    label: '金刀峡溪降',
+    value: '金刀峡溪降',
+    children: [
+      { label: '溪降体验票', value: '溪降体验票' },
+      { label: '溪降亲子票', value: '溪降亲子票' },
+    ],
+  },
+  {
+    label: '阿依河漂流',
+    value: '阿依河漂流',
+    children: [
+      { label: '漂流成人票', value: '漂流成人票' },
+      { label: '漂流亲子票', value: '漂流亲子票' },
+    ],
+  },
+  {
+    label: '温泉票',
+    value: '温泉票',
+    children: [
+      { label: '成人温泉', value: '成人温泉' },
+      { label: '亲子温泉', value: '亲子温泉' },
+    ],
+  },
+  {
+    label: '水世界门票',
+    value: '水世界门票',
+    children: [
+      { label: '全日票', value: '全日票' },
+      { label: '半日票', value: '半日票' },
     ],
   },
   {

@@ -1,5 +1,5 @@
 /**
- * 数字营销平台 · 菜单：首页 → 平台会员 → 数据打标 → 营销管理 → 系统管理
+ * 旅游云数字营销平台 · 菜单：首页 → 会员资产 → 数据打标 → 营销管理 → 业务配置 → 系统管理
  * （目标人群已下线，圈人能力并入营销画布选人节点）
  */
 export default [
@@ -87,6 +87,12 @@ export default [
         hideInMenu: true,
       },
       {
+        path: '/tag-center/product/batch',
+        name: 'tag-center-product-batch',
+        component: './tag-center/product/batch',
+        hideInMenu: true,
+      },
+      {
         path: '/tag-center/campaign',
         name: 'tag-center-campaign',
         component: './tag-center/campaign',
@@ -124,7 +130,7 @@ export default [
       { path: '/tag-center/tags', redirect: '/tag-center/list', hideInMenu: true },
     ],
   },
-  /** 目标人群已下线：旧链接统一回人群标签 */
+  /** 目标人群已下线：旧链接统一回会员标签 */
   { path: '/crowd', redirect: '/tag-center/list' },
   { path: '/crowd/create', redirect: '/tag-center/create' },
   { path: '/crowd/edit/:id', redirect: '/tag-center/list' },
@@ -208,6 +214,47 @@ export default [
     ],
   },
   {
+    path: '/business-config',
+    name: 'business-config',
+    icon: 'tool',
+    access: 'canBusinessConfig',
+    routes: [
+      {
+        path: '/business-config',
+        redirect: '/business-config/sms-templates',
+        hideInMenu: true,
+      },
+      {
+        path: '/business-config/sms-templates',
+        name: 'system-sms-templates',
+        component: './system/sms-templates',
+        access: 'canSystemSmsTemplates',
+      },
+      {
+        path: '/business-config/subscribe-templates',
+        name: 'subscribe-templates',
+        component: './system/subscribe-templates',
+        access: 'canBusinessConfig',
+      },
+      {
+        path: '/business-config/points-config',
+        name: 'system-points-config',
+        component: './system/points-config',
+        access: 'canSystemPointsConfig',
+      },
+    ],
+  },
+  {
+    path: '/system/sms-templates',
+    redirect: '/business-config/sms-templates',
+    hideInMenu: true,
+  },
+  {
+    path: '/system/points-config',
+    redirect: '/business-config/points-config',
+    hideInMenu: true,
+  },
+  {
     path: '/system',
     name: 'system',
     icon: 'setting',
@@ -215,32 +262,25 @@ export default [
     routes: [
       {
         path: '/system',
-        redirect: '/system/sms-templates',
+        redirect: '/system/org',
         hideInMenu: true,
       },
       {
-        path: '/system/sms-templates',
-        name: 'sms-templates',
-        component: './system/sms-templates',
-        access: 'canSystemSmsTemplates',
+        path: '/system/org',
+        name: 'org',
+        component: './system/org',
+        access: 'canSystemOrg',
       },
       {
         path: '/system/users',
-        name: 'users',
-        component: './system/users',
-        access: 'canSystemUsers',
+        redirect: '/system/org',
+        hideInMenu: true,
       },
       {
         path: '/system/roles',
         name: 'roles',
         component: './system/roles',
         access: 'canSystemRoles',
-      },
-      {
-        path: '/system/points-config',
-        name: 'points-config',
-        component: './system/points-config',
-        access: 'canSystemPointsConfig',
       },
       {
         path: '/system/menus',

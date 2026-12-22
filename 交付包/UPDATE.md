@@ -31,6 +31,7 @@
 
 - 打开 zip 内 `index.html`，资源路径应为 `/umi....js`、`/umi....css` 这类根路径（不是 `/digital-marketing-platform-demo/...`）。
 - zip 内应有 `部署说明.txt`。
+- **不做产物内容核对**：不要到压缩产物里 grep 关键字/转义串去验证页面文案；本次改了哪些内容，在回复里说明即可。
 
 ## 与 GitHub Pages 的区别
 

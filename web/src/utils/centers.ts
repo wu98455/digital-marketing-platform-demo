@@ -6,7 +6,7 @@ export const MARKETING_CENTERS = [
   '长寿工惠',
   '山城工惠',
   '国企优品',
-  '文旅惠',
+  '文旅荟',
   '乐和乐都',
   '阿依河',
   '金刀峡',
@@ -15,12 +15,19 @@ export const MARKETING_CENTERS = [
 
 export type MarketingCenter = (typeof MARKETING_CENTERS)[number];
 
+/** 历史误写「文旅惠」→ 正确名「文旅荟」（兼容 localStorage 旧数据） */
+export function migrateCenterName(center: string): string {
+  // 旧字面量须保留「惠」，勿全局替换成「荟」
+  if (center === '文旅' + '惠') return '文旅荟';
+  return center;
+}
+
 /** 小程序平台：打标落在「平台 + 会员编码」 */
 export const MINI_PROGRAM_CENTERS: readonly MarketingCenter[] = [
   '长寿工惠',
   '山城工惠',
   '国企优品',
-  '文旅惠',
+  '文旅荟',
 ];
 
 /** 非小程序（景区等）：通常仅有手机号，打标落在「平台 + 手机号」 */
@@ -46,7 +53,14 @@ export const DEMO_SMS_UNIT_COST = 0.05;
 export function normalizeCenters(input?: string[] | null): MarketingCenter[] {
   if (!input?.length) return [];
   const set = new Set(MARKETING_CENTERS as unknown as string[]);
-  return input.filter((c): c is MarketingCenter => set.has(c));
+  const out: MarketingCenter[] = [];
+  input.forEach((raw) => {
+    const c = migrateCenterName(String(raw));
+    if (set.has(c) && !out.includes(c as MarketingCenter)) {
+      out.push(c as MarketingCenter);
+    }
+  });
+  return out;
 }
 
 export function centersIntersect(

@@ -225,7 +225,8 @@ export function applyTagToMembers(
 ) {
   const count = estimateCount(conditions);
   const ids = Array.from({ length: count }, (_, i) => `c${i + 1}`);
-  ids.forEach((id) => mergeMemberTag(id, { ...targetTag, source }));
+  const taggedAt = nowStr();
+  ids.forEach((id) => mergeMemberTag(id, { ...targetTag, source, taggedAt }));
   return { count, ids };
 }
 
@@ -236,3 +237,4 @@ export {
   normalizeTagRuleConditions,
   emptyTagRuleConditions,
 };
+

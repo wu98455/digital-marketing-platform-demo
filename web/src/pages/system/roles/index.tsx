@@ -34,7 +34,7 @@ const OPS_UNDER_MENU: Record<string, { key: OpPermission; title: string }[]> = {
   'marketing-activity': [
     { key: 'activity.write', title: '编辑' },
     { key: 'activity.approve', title: '审批' },
-    { key: 'activity.execute', title: '正式执行' },
+    { key: 'activity.execute', title: '正式运行' },
     { key: 'sensitive.view', title: '查看脱敏数据' },
   ],
   'system-sms-templates': [
@@ -42,7 +42,7 @@ const OPS_UNDER_MENU: Record<string, { key: OpPermission; title: string }[]> = {
     { key: 'smsTemplate.approve', title: '审批' },
   ],
   'system-points-config': [{ key: 'system.manage', title: '编辑' }],
-  'system-users': [{ key: 'system.manage', title: '编辑' }],
+  'system-org': [{ key: 'system.manage', title: '编辑' }],
   'system-roles': [{ key: 'system.manage', title: '编辑' }],
   'system-menus': [{ key: 'system.manage', title: '编辑' }],
 };
@@ -409,7 +409,7 @@ const SystemRolesPage: React.FC = () => {
         </Form.Item>
         <Form.Item
           label="菜单与操作权限"
-          extra="有子菜单的只展开子页面；每个叶子页面下勾选「查看」及「编辑 / 审批 / 正式执行」等操作。仅一级菜单则直接在该菜单下显示权限项。"
+          extra="有子菜单的只展开子页面；每个叶子页面下勾选「查看」及「编辑 / 审批 / 正式运行」等操作。仅一级菜单则直接在该菜单下显示权限项。"
         >
           <Space style={{ marginBottom: 8 }} wrap>
             <Checkbox

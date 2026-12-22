@@ -157,6 +157,17 @@
   min-width: 0;
 }
 
+.personFormGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+
+  :global(.ant-form-item) {
+    min-width: 0;
+  }
+}
+
 .orgEmpty {
   display: flex;
   align-items: center;
@@ -175,5 +186,9 @@
     flex: none;
     width: 100%;
     max-height: 360px;
+  }
+
+  .personFormGrid {
+    grid-template-columns: 1fr;
   }
 }

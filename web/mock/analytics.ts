@@ -15,6 +15,9 @@ export default {
         String(req.query.assetRange || 'month'),
         String(req.query.memberCenters || req.query.centers || ''),
         getActivitySourceForAnalytics(),
+        String(req.query.activityCreator || ''),
+        String(req.query.channelRange || 'month'),
+        String(req.query.productRange || 'month'),
       ),
     });
   },

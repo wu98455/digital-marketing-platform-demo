@@ -3,13 +3,12 @@ import {
   ModalForm,
   PageContainer,
   ProFormSelect,
-  ProFormSwitch,
   ProFormText,
   ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
 import { history, request, useModel } from '@umijs/max';
-import { Button, Checkbox, Dropdown, Modal, message } from 'antd';
+import { Button, Checkbox, Modal, message } from 'antd';
 import React, { useRef, useState } from 'react';
 import { PageLogicTitle } from '@/components/ModuleLogic';
 import { listPagination, listSearchProps } from '@/utils/listSearch';
@@ -19,6 +18,7 @@ import {
   sortByUpdatedDesc,
 } from '@/utils/resourceAccess';
 import { useAllowedCenters } from '@/utils/useAllowedCenters';
+import { displayUserName } from '@/utils/userDisplay';
 
 type TemplateItem = {
   id: string;
@@ -28,7 +28,7 @@ type TemplateItem = {
   creator: string;
   createdAt: string;
   updatedAt?: string;
-  periodic?: boolean;
+  remark?: string;
   centers?: string[];
 };
 
@@ -71,14 +71,6 @@ const LocalTemplatePage: React.FC = () => {
       },
     },
     {
-      title: '是否周期活动',
-      dataIndex: 'periodicSearch',
-      hideInTable: true,
-      valueType: 'select',
-      initialValue: '全部',
-      valueEnum: { 全部: { text: '全部' }, 是: { text: '是' }, 否: { text: '否' } },
-    },
-    {
       title: '模板名称',
       dataIndex: 'name',
       search: false,
@@ -92,13 +84,20 @@ const LocalTemplatePage: React.FC = () => {
     },
     { title: '分类', dataIndex: 'catalog', search: false, width: 100 },
     {
-      title: '周期活动',
-      dataIndex: 'periodic',
+      title: '备注',
+      dataIndex: 'remark',
       search: false,
-      width: 90,
-      render: (_, row) => (row.periodic ? '是' : '否'),
+      width: 220,
+      ellipsis: true,
+      render: (_, row) => row.remark || '—',
     },
-    { title: '创建人', dataIndex: 'creator', search: false, width: 100 },
+    {
+      title: '创建人',
+      dataIndex: 'creator',
+      search: false,
+      width: 100,
+      render: (_, row) => displayUserName(row.creator) || '—',
+    },
     {
       title: '更新时间',
       dataIndex: 'updatedAt',
@@ -110,70 +109,35 @@ const LocalTemplatePage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 160,
+      width: 120,
       search: false,
       fixed: 'right',
       render: (_, row) => {
         const mine = isResourceOwner(row.creator, username);
+        if (!mine) return '—';
         return (
           <div className="table-op-row">
-            {mine ? (
-              <a key="edit" onClick={() => openEdit(row)}>
-                编辑
-              </a>
-            ) : null}
+            <a key="edit" onClick={() => openEdit(row)}>
+              编辑
+            </a>
             <a
-              key="copy"
-              onClick={async () => {
-                await request('/api/crowd-marketing/templates/local', {
-                  method: 'POST',
-                  data: {
-                    name: `${row.name}-副本`,
-                    catalog: row.catalog,
-                    category: row.category,
-                    periodic: row.periodic,
+              key="delete"
+              style={{ color: '#ff4d4f' }}
+              onClick={() => {
+                Modal.confirm({
+                  title: '确认删除模板？',
+                  onOk: async () => {
+                    await request(`/api/crowd-marketing/templates/local/${row.id}`, {
+                      method: 'DELETE',
+                    });
+                    message.success('已删除（演示）');
+                    actionRef.current?.reload();
                   },
                 });
-                message.success('已复制（演示）');
-                actionRef.current?.reload();
               }}
             >
-              复制
+              删除
             </a>
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: 'export',
-                    label: '导出',
-                    onClick: () => message.success('已导出（演示）'),
-                  },
-                  ...(mine
-                    ? [
-                        {
-                          key: 'delete',
-                          label: '删除',
-                          danger: true,
-                          onClick: () => {
-                            Modal.confirm({
-                              title: '确认删除模板？',
-                              onOk: async () => {
-                                await request(`/api/crowd-marketing/templates/local/${row.id}`, {
-                                  method: 'DELETE',
-                                });
-                                message.success('已删除（演示）');
-                                actionRef.current?.reload();
-                              },
-                            });
-                          },
-                        },
-                      ]
-                    : []),
-                ],
-              }}
-            >
-              <a>更多</a>
-            </Dropdown>
           </div>
         );
       },
@@ -231,10 +195,6 @@ const LocalTemplatePage: React.FC = () => {
               ...params,
               keyword: params.keyword,
               catalog: params.catalogSearch,
-              periodic:
-                params.periodicSearch && params.periodicSearch !== '全部'
-                  ? params.periodicSearch
-                  : undefined,
               onlyMine: onlyMine ? 'true' : undefined,
               pageSize: 200,
               current: 1,
@@ -268,17 +228,18 @@ const LocalTemplatePage: React.FC = () => {
             ? {
                 name: editing.name,
                 catalog: editing.catalog,
-                category: editing.category,
-                periodic: !!editing.periodic,
-                remark: '',
+                remark: editing.remark || '',
               }
             : {
                 catalog: '未分类',
-                periodic: false,
               }
         }
         onFinish={async (values) => {
-          if (formMode === 'edit') {
+          if (formMode === 'edit' && editing) {
+            await request(`/api/crowd-marketing/templates/local/${editing.id}`, {
+              method: 'PUT',
+              data: values,
+            });
             message.success(`已更新模板「${values.name}」（演示）`);
             actionRef.current?.reload();
             return true;
@@ -298,16 +259,6 @@ const LocalTemplatePage: React.FC = () => {
           label="分类"
           options={CATALOGS.map((c) => ({ label: c, value: c }))}
         />
-        <ProFormSelect
-          name="category"
-          label="场景"
-          options={[
-            { label: '召回', value: '召回' },
-            { label: '促活', value: '促活' },
-            { label: '关怀', value: '关怀' },
-          ]}
-        />
-        <ProFormSwitch name="periodic" label="周期性活动" />
         <ProFormTextArea name="remark" label="备注" />
       </ModalForm>
     </PageContainer>

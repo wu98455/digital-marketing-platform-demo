@@ -145,7 +145,7 @@ export const layout: RunTimeLayoutConfig = ({
     // unAccessible: <div>unAccessible</div>,
     ...initialState?.settings,
     // 子路径部署时强制正确 logo，避免 settings 里相对路径失效
-    logo: withPublicPath('logo.svg'),
+    logo: withPublicPath('logo.png'),
     // 增加一个 loading 的状态（放在 settings 之后，避免被覆盖）
     childrenRender: (children) => {
       // if (initialState?.loading) return <PageLoading />;
@@ -172,7 +172,7 @@ export const layout: RunTimeLayoutConfig = ({
                 ...s,
                 settings: {
                   ...settings,
-                  logo: withPublicPath('logo.svg'),
+                  logo: withPublicPath('logo.png'),
                   token: {
                     ...settings.token,
                     sider: {

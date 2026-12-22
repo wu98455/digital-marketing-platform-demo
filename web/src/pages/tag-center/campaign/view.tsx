@@ -1,9 +1,15 @@
 import { PageContainer, ProDescriptions } from '@ant-design/pro-components';
 import { request, useModel, useParams } from '@umijs/max';
 import { Button, Empty, Spin, Tabs, Timeline, Typography } from 'antd';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import TitleWithTip from '@/components/TitleWithTip';
-import { TagPickerModal, useTagCatalog, type TagItem } from '@/components/Tagging';
+import {
+  TagPickerModal,
+  TagScopeLegend,
+  mergePresetTags,
+  useTagCatalog,
+  type TagItem,
+} from '@/components/Tagging';
 import { MARKETING_CENTERS } from '@/utils/centers';
 import {
   ensureSeedTagLog,
@@ -88,6 +94,12 @@ const CampaignDetailPage: React.FC = () => {
   }, [id]);
 
   const center = data?.center || data?.centers?.[0] || MARKETING_CENTERS[0];
+
+  /** 预置标签（DWD，只读）+ 自定义标签（本页打标）合并展示；编辑只作用于自定义标签 */
+  const displayTags = useMemo(
+    () => mergePresetTags('campaign', String(id || ''), tags),
+    [id, tags],
+  );
   const promoteLabel =
     data?.promoteTypeLabel ||
     (data?.promoteType ? PROMOTE_TYPE_MAP[data.promoteType] : undefined) ||
@@ -107,7 +119,7 @@ const CampaignDetailPage: React.FC = () => {
         ],
         extra: (
           <Button type="primary" onClick={() => setPickerOpen(true)}>
-            打标
+            手动打标
           </Button>
         ),
       })}
@@ -126,6 +138,7 @@ const CampaignDetailPage: React.FC = () => {
           <Tabs
             activeKey={mainTab}
             onChange={setMainTab}
+            tabBarExtraContent={<TagScopeLegend />}
             items={[
               { key: 'tags', label: '标签' },
               { key: 'history', label: '打标历史' },
@@ -133,7 +146,7 @@ const CampaignDetailPage: React.FC = () => {
           />
           {mainTab === 'tags' ? (
             <div style={{ paddingTop: 8 }}>
-              <EntityTagPanel catalog={catalog} tags={tags} onEdit={() => setPickerOpen(true)} />
+              <EntityTagPanel catalog={catalog} tags={displayTags} onEdit={() => setPickerOpen(true)} />
             </div>
           ) : (
             <div style={{ paddingTop: 8 }}>
@@ -161,7 +174,7 @@ const CampaignDetailPage: React.FC = () => {
       <TagPickerModal
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        title={`打标签 · ${data?.name || ''}`}
+        title={`手动打标 · ${data?.name || ''}`}
         catalog={catalog}
         mode="replace"
         value={tags}

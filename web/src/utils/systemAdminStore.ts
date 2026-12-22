@@ -4,6 +4,7 @@
  */
 
 import { MARKETING_CENTERS, type MarketingCenter, normalizeCenters } from './centers';
+import { localDateTime } from './localTime';
 
 export type RoleId = string;
 
@@ -28,6 +29,10 @@ export type SystemUser = {
   password: string;
   status: '启用' | '停用';
   roleId: RoleId;
+  /** 所属公司组织节点；为空表示系统级账号 */
+  companyId?: string;
+  /** 所属部门节点 */
+  departmentId?: string;
   /** 可审批「我创建的活动」的账号（username） */
   approverIds: string[];
   allowSelfApprove: boolean;
@@ -80,7 +85,16 @@ export type OrgPerson = {
   orgKey: string;
   name: string;
   phone: string;
+  /** 岗位名称，与系统角色分开保存 */
   role: string;
+  /** 关联的系统账号信息；历史组织人员可以为空 */
+  userId?: string;
+  username?: string;
+  companyId?: string;
+  roleId?: RoleId;
+  approverIds?: string[];
+  allowSelfApprove?: boolean;
+  accountStatus?: '启用' | '停用';
   status: '在职' | '离职';
 };
 
@@ -94,7 +108,7 @@ const ORG_PERSONS_KEY = 'dmp-system-org-persons-v4';
 const ALL_CENTERS: MarketingCenter[] = [...MARKETING_CENTERS];
 
 /** 旧版仅 4 平台的「全选」角色，升级为含景区平台的全量 */
-const LEGACY_FULL_CENTERS = ['长寿工惠', '山城工惠', '国企优品', '文旅惠'] as const;
+const LEGACY_FULL_CENTERS = ['长寿工惠', '山城工惠', '国企优品', '文旅荟'] as const;
 
 function migrateRoleCenters(centers?: string[] | null): MarketingCenter[] {
   const normalized = normalizeCenters(centers?.length ? centers : ALL_CENTERS);
@@ -112,9 +126,10 @@ const ALL_MENUS: MenuAccessKey[] = [
   'marketing-activity',
   'activity-template',
   'node-record',
+  'business-config',
   'system',
   'system-sms-templates',
-  'system-users',
+  'system-org',
   'system-roles',
   'system-menus',
   'system-audit',
@@ -136,6 +151,9 @@ const BUSINESS_MENUS: MenuAccessKey[] = [
   'marketing-activity',
   'activity-template',
   'node-record',
+  'business-config',
+  'system-sms-templates',
+  'system-points-config',
 ];
 
 /** 业务操作（不含系统管理 / 短信模板审批流） */
@@ -150,11 +168,11 @@ const BUSINESS_OPS: OpPermission[] = [
 const REMOVED_MENU_KEYS = new Set([
   'tag-center-store',
   'tag-center-customer',
-  'system-org',
+  'system-users',
   'crowd',
 ]);
 
-/** 角色菜单键迁移：旧人员数据 → 平台会员；组织架构 → 积分配置 */
+/** 角色菜单键迁移：旧人员数据 → 会员资产；组织架构 → 业务配置 */
 function migrateRoleMenus(menus: MenuAccessKey[] | undefined): MenuAccessKey[] {
   let next = (menus || []).filter((k) => !REMOVED_MENU_KEYS.has(k));
   const hadCustomer =
@@ -162,8 +180,17 @@ function migrateRoleMenus(menus: MenuAccessKey[] | undefined): MenuAccessKey[] {
   if (hadCustomer && !next.includes('platform-members')) {
     next = [...next, 'platform-members'];
   }
+  if (next.includes('system') && !next.includes('business-config')) {
+    next = [...next, 'business-config'];
+  }
   if (next.includes('system') && !next.includes('system-sms-templates')) {
     next = [...next, 'system-sms-templates'];
+  }
+  if ((menus || []).includes('system-users') && !next.includes('system-org')) {
+    next = [...next, 'system-org'];
+  }
+  if (next.includes('system') && !next.includes('system-org')) {
+    next = [...next, 'system-org'];
   }
   if (
     ((menus || []).includes('system-org') || next.includes('system')) &&
@@ -239,6 +266,8 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '演示管理员',
     password: '123456',
     status: '启用',
+    companyId: 'org-gy',
+    departmentId: 'dept-gy-rd',
     roleId: 'admin',
     approverIds: ['WangSiyi', 'JiangYajuan', 'customer'],
     allowSelfApprove: true,
@@ -260,6 +289,8 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '客户部门账号',
     password: '123456',
     status: '启用',
+    companyId: 'org-gy',
+    departmentId: 'dept-gy-mk',
     roleId: 'customer_dept',
     approverIds: ['demo', 'WangSiyi'],
     allowSelfApprove: false,
@@ -271,6 +302,8 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '运维部门账号',
     password: '123456',
     status: '启用',
+    companyId: 'org-gy',
+    departmentId: 'dept-gy-rd',
     roleId: 'ops_dept',
     approverIds: ['demo'],
     allowSelfApprove: false,
@@ -282,6 +315,8 @@ export const DEFAULT_USERS: SystemUser[] = [
     name: '高校人员账号',
     password: '123456',
     status: '启用',
+    companyId: 'org-cq',
+    departmentId: 'dept-cq-zh',
     roleId: 'college',
     approverIds: ['demo'],
     allowSelfApprove: false,
@@ -290,9 +325,11 @@ export const DEFAULT_USERS: SystemUser[] = [
   {
     id: 'u-wang',
     username: 'WangSiyi',
-    name: '王思怡',
+    name: '王斯轶',
     password: '123456',
     status: '启用',
+    companyId: 'org-gy',
+    departmentId: 'dept-gy-rd',
     roleId: 'customer_dept',
     approverIds: ['demo', 'JiangYajuan'],
     allowSelfApprove: true,
@@ -300,9 +337,11 @@ export const DEFAULT_USERS: SystemUser[] = [
   {
     id: 'u-jiang',
     username: 'JiangYajuan',
-    name: '蒋雅娟',
+    name: '姜亚娟',
     password: '123456',
     status: '启用',
+    companyId: 'org-gy',
+    departmentId: 'dept-gy-rd',
     roleId: 'ops_dept',
     approverIds: ['demo', 'WangSiyi'],
     allowSelfApprove: false,
@@ -321,7 +360,7 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
   {
     key: 'platform-members',
     path: '/platform-members',
-    name: '平台会员',
+    name: '会员资产',
     icon: 'TeamOutlined',
     builtin: true,
     order: 1,
@@ -337,14 +376,14 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
       {
         key: 'tag-center-list',
         path: '/tag-center/list',
-        name: '人群标签',
+        name: '会员标签',
         builtin: true,
         order: 0,
       },
       {
         key: 'tag-center-product',
         path: '/tag-center/product',
-        name: '商品数据',
+        name: '商品标签',
         builtin: true,
         order: 1,
       },
@@ -382,9 +421,33 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
       {
         key: 'node-record',
         path: '/crowd-marketing/node-record',
-        name: '活动执行记录',
+        name: '活动运行记录',
         builtin: true,
         order: 2,
+      },
+    ],
+  },
+  {
+    key: 'business-config',
+    path: '/business-config',
+    name: '业务配置',
+    icon: 'ToolOutlined',
+    builtin: true,
+    order: 4,
+    children: [
+      {
+        key: 'system-sms-templates',
+        path: '/business-config/sms-templates',
+        name: '短信模板',
+        builtin: true,
+        order: 0,
+      },
+      {
+        key: 'system-points-config',
+        path: '/business-config/points-config',
+        name: '积分配置',
+        builtin: true,
+        order: 1,
       },
     ],
   },
@@ -394,44 +457,34 @@ export const DEFAULT_MENU_TREE: MenuTreeNode[] = [
     name: '系统管理',
     icon: 'SettingOutlined',
     builtin: true,
-    order: 4,
+    order: 5,
     children: [
-      {
-        key: 'system-sms-templates',
-        path: '/system/sms-templates',
-        name: '短信模板',
-        builtin: true,
-        order: -1,
-      },
-      {
-        key: 'system-points-config',
-        path: '/system/points-config',
-        name: '积分配置',
-        builtin: true,
-        order: 0,
-      },
-      { key: 'system-users', path: '/system/users', name: '用户管理', builtin: true, order: 1 },
-      { key: 'system-roles', path: '/system/roles', name: '角色权限', builtin: true, order: 2 },
-      { key: 'system-menus', path: '/system/menus', name: '菜单管理', builtin: true, order: 3 },
-      { key: 'system-audit', path: '/system/audit', name: '操作日志', builtin: true, order: 4 },
+      { key: 'system-org', path: '/system/org', name: '组织架构', builtin: true, order: 0 },
+      { key: 'system-roles', path: '/system/roles', name: '角色权限', builtin: true, order: 1 },
+      { key: 'system-menus', path: '/system/menus', name: '菜单管理', builtin: true, order: 2 },
+      { key: 'system-audit', path: '/system/audit', name: '操作日志', builtin: true, order: 3 },
     ],
   },
 ];
 
 export const DEFAULT_ORG_TREE: OrgTreeNode[] = [
   {
+    key: 'system-level',
+    title: '系统级账号',
+    type: '组织',
+  },
+  {
     key: 'org-gy',
-    title: '渝州智汇科技有限公司',
+    title: '重庆旅游云信息科技有限公司',
     type: '组织',
     children: [
       { key: 'dept-gy-rd', title: '研发部', type: '部门' },
       { key: 'dept-gy-mk', title: '市场部', type: '部门' },
-      { key: 'dept-gy-hr', title: '人力资源部', type: '部门' },
     ],
   },
   {
     key: 'org-cq',
-    title: '中共重庆市国有资产监督管理委员会',
+    title: '重庆数字文创产业发展有限公司',
     type: '组织',
     children: [
       { key: 'dept-cq-zh', title: '综合部', type: '部门' },
@@ -440,7 +493,7 @@ export const DEFAULT_ORG_TREE: OrgTreeNode[] = [
   },
   {
     key: 'org-wl',
-    title: '重庆文旅集团',
+    title: '西部文旅运营服务有限公司',
     type: '组织',
     children: [
       { key: 'dept-wl-yx', title: '营销中心', type: '部门' },
@@ -451,8 +504,20 @@ export const DEFAULT_ORG_TREE: OrgTreeNode[] = [
 
 export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
   {
+    id: 'p-admin',
+    orgKey: 'system-level',
+    userId: 'u-admin',
+    username: 'admin',
+    name: '系统管理员',
+    phone: '--',
+    role: '系统超级管理员',
+    status: '在职',
+  },
+  {
     id: 'p1',
     orgKey: 'dept-gy-rd',
+    userId: 'u-demo',
+    username: 'demo',
     name: '张研发',
     phone: '13800101001',
     role: '工程师',
@@ -461,6 +526,8 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
   {
     id: 'p2',
     orgKey: 'dept-gy-rd',
+    userId: 'u-ops',
+    username: 'ops',
     name: '李前端',
     phone: '13800101002',
     role: '前端开发',
@@ -468,8 +535,10 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
   },
   {
     id: 'p3',
-    orgKey: 'dept-gy-mk',
-    name: '王市场',
+    orgKey: 'dept-gy-rd',
+    userId: 'u-wang',
+    username: 'WangSiyi',
+    name: '王斯轶',
     phone: '13800101003',
     role: '运营专员',
     status: '在职',
@@ -477,6 +546,8 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
   {
     id: 'p4',
     orgKey: 'dept-cq-zh',
+    userId: 'u-college',
+    username: 'college',
     name: '赵综合',
     phone: '13800102001',
     role: '行政',
@@ -484,8 +555,10 @@ export const DEFAULT_ORG_PERSONS: OrgPerson[] = [
   },
   {
     id: 'p5',
-    orgKey: 'dept-wl-yx',
-    name: '钱营销',
+    orgKey: 'dept-gy-rd',
+    userId: 'u-jiang',
+    username: 'JiangYajuan',
+    name: '姜亚娟',
     phone: '13800103001',
     role: '营销经理',
     status: '在职',
@@ -502,7 +575,7 @@ function buildSeedAuditLogs(): AuditLog[] {
     { actor: 'customer', action: '登录', detail: '客户部门登录', dayOffset: 0, hour: 11 },
     { actor: 'customer', action: '创建活动', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 12 },
     { actor: 'WangSiyi', action: '审批通过', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 14 },
-    { actor: 'customer', action: '正式执行', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 15 },
+    { actor: 'customer', action: '正式运行', detail: '乐和乐都亲子年卡召回', dayOffset: 0, hour: 15 },
     { actor: 'ops', action: '登录', detail: '运维部门登录', dayOffset: 1, hour: 9 },
     { actor: 'ops', action: '重新打标', detail: '近90天订单金额大于等于500', dayOffset: 1, hour: 10 },
     { actor: 'college', action: '新建标签规则', detail: '近30天下单会员', dayOffset: 1, hour: 11 },
@@ -516,7 +589,7 @@ function buildSeedAuditLogs(): AuditLog[] {
     { actor: 'admin', action: '登录', detail: '系统管理员登录', dayOffset: 2, hour: 11 },
     { actor: 'customer', action: '创建活动', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 13 },
     { actor: 'demo', action: '审批通过', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 15 },
-    { actor: 'customer', action: '正式执行', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 16 },
+    { actor: 'customer', action: '正式运行', detail: '沉默大会员唤醒-周期', dayOffset: 2, hour: 16 },
     { actor: 'college', action: '新建人群', detail: '暑期亲子游意向', dayOffset: 3, hour: 10 },
     { actor: 'demo', action: '编辑用户', detail: 'WangSiyi · 允许自审', dayOffset: 3, hour: 11 },
     { actor: 'demo', action: '登录', detail: '演示管理员登录', dayOffset: 3, hour: 18 },
@@ -533,7 +606,7 @@ function buildSeedAuditLogs(): AuditLog[] {
     d.setHours(a.hour, (i * 7) % 60, 0, 0);
     return {
       id: `seed-log-${i + 1}`,
-      at: d.toISOString().slice(0, 19).replace('T', ' '),
+      at: localDateTime(d),
       actor: a.actor,
       action: a.action,
       detail: a.detail || undefined,
@@ -601,7 +674,7 @@ function markBuiltin(nodes: MenuTreeNode[]): MenuTreeNode[] {
   }));
 }
 
-/** 本地持久化菜单树：补「平台会员」、去掉旧人员数据、首页命名对齐、补短信模板 */
+/** 本地持久化菜单树：补「会员资产」「业务配置」、去掉旧人员数据、首页命名对齐 */
 function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
   let next = nodes.map((n) => {
     if (n.key === 'welcome') {
@@ -617,54 +690,102 @@ function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
         children: n.children.filter((c) => c.key !== 'tag-center-customer'),
       };
     }
-    if (n.key === 'system') {
-      const children = [...(n.children || [])].filter((c) => c.key !== 'system-org');
-      if (!children.some((c) => c.key === 'system-sms-templates')) {
-        children.unshift({
-          key: 'system-sms-templates',
-          path: '/system/sms-templates',
-          name: '短信模板',
-          builtin: true,
-          order: -1,
-        });
-      }
-      const smsIdx = children.findIndex((c) => c.key === 'system-sms-templates');
-      if (!children.some((c) => c.key === 'system-points-config')) {
-        children.splice(smsIdx >= 0 ? smsIdx + 1 : 0, 0, {
-          key: 'system-points-config',
-          path: '/system/points-config',
-          name: '积分配置',
-          builtin: true,
-          order: 0,
-        });
-      }
+    if (n.key === 'business-config') {
       return {
         ...n,
-        children: children.map((c) => {
-          if (c.key === 'system-sms-templates') {
-            return {
-              ...c,
-              name: '短信模板',
-              path: '/system/sms-templates',
-              order: -1,
-              builtin: true,
-            };
-          }
-          if (c.key === 'system-points-config') {
-            return {
-              ...c,
-              name: '积分配置',
-              path: '/system/points-config',
-              order: 0,
-              builtin: true,
-            };
-          }
-          return c;
-        }),
+        name: '业务配置',
+        path: '/business-config',
+        icon: 'ToolOutlined',
+        order: 4,
+        builtin: true,
+        children: [
+          {
+            key: 'system-sms-templates',
+            path: '/business-config/sms-templates',
+            name: '短信模板',
+            builtin: true,
+            order: 0,
+          },
+          {
+            key: 'system-points-config',
+            path: '/business-config/points-config',
+            name: '积分配置',
+            builtin: true,
+            order: 1,
+          },
+        ],
+      };
+    }
+    if (n.key === 'system') {
+      return {
+        ...n,
+        name: '系统管理',
+        path: '/system',
+        order: 5,
+        children: [
+          {
+            key: 'system-org',
+            path: '/system/org',
+            name: '组织架构',
+            builtin: true,
+            order: 0,
+          },
+          ...(n.children || []).filter(
+            (c) =>
+              c.key !== 'system-org' &&
+              c.key !== 'system-users' &&
+              c.key !== 'system-sms-templates' &&
+              c.key !== 'system-points-config',
+          ),
+        ].map((c, index) => ({ ...c, order: index })),
       };
     }
     return n;
   });
+  const businessConfigIndex = next.findIndex((n) => n.key === 'business-config');
+  const legacySystem = next.find((n) => n.key === 'system');
+  const configChildren = [
+    {
+      key: 'system-sms-templates',
+      path: '/business-config/sms-templates',
+      name: '短信模板',
+      builtin: true,
+      order: 0,
+    },
+    {
+      key: 'system-points-config',
+      path: '/business-config/points-config',
+      name: '积分配置',
+      builtin: true,
+      order: 1,
+    },
+  ];
+  if (businessConfigIndex < 0) {
+    const systemIndex = next.findIndex((n) => n.key === 'system');
+    const insertAt = systemIndex >= 0 ? systemIndex : next.length;
+    next = [
+      ...next.slice(0, insertAt),
+      {
+        key: 'business-config',
+        path: '/business-config',
+        name: '业务配置',
+        icon: 'ToolOutlined',
+        builtin: true,
+        order: 4,
+        children: configChildren,
+      },
+      ...next.slice(insertAt),
+    ];
+  }
+  if (legacySystem?.children?.some((c) => c.key === 'system-sms-templates' || c.key === 'system-points-config')) {
+    next = next.map((n) =>
+      n.key === 'system'
+        ? { ...n, children: (n.children || []).filter((c) => c.key !== 'system-sms-templates' && c.key !== 'system-points-config') }
+        : n.key === 'business-config'
+          ? { ...n, children: configChildren }
+          : n,
+    );
+  }
   const flat = flattenMenuTree(next);
   if (!flat.some((n) => n.key === 'platform-members')) {
     const welcomeIdx = next.findIndex((n) => n.key === 'welcome');
@@ -674,7 +795,7 @@ function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
       {
         key: 'platform-members',
         path: '/platform-members',
-        name: '平台会员',
+        name: '会员资产',
         icon: 'TeamOutlined',
         builtin: true,
         order: 1,
@@ -685,9 +806,28 @@ function ensureBuiltinMenuLayout(nodes: MenuTreeNode[]): MenuTreeNode[] {
   return markBuiltin(next);
 }
 
+const LEGACY_USER_ORG: Record<string, { companyId?: string; departmentId?: string }> = {
+  demo: { companyId: 'org-gy', departmentId: 'dept-gy-rd' },
+  customer: { companyId: 'org-gy', departmentId: 'dept-gy-mk' },
+  ops: { companyId: 'org-gy', departmentId: 'dept-gy-rd' },
+  college: { companyId: 'org-cq', departmentId: 'dept-cq-zh' },
+  WangSiyi: { companyId: 'org-gy', departmentId: 'dept-gy-rd' },
+  JiangYajuan: { companyId: 'org-gy', departmentId: 'dept-gy-rd' },
+};
+
+function normalizeUser(user: SystemUser): SystemUser {
+  const legacy = LEGACY_USER_ORG[user.username];
+  return {
+    ...user,
+    companyId: user.companyId || legacy?.companyId,
+    departmentId: user.departmentId || legacy?.departmentId,
+    approverIds: Array.isArray(user.approverIds) ? user.approverIds : [],
+  };
+}
+
 export function getUsers(): SystemUser[] {
   if (!usersMem) {
-    usersMem = readJson(USERS_KEY, DEFAULT_USERS.map((u) => ({ ...u })));
+    usersMem = readJson(USERS_KEY, DEFAULT_USERS.map((u) => ({ ...u }))).map(normalizeUser);
   }
   return usersMem;
 }
@@ -759,7 +899,20 @@ export function cloneOrgTree(nodes: OrgTreeNode[]): OrgTreeNode[] {
 
 export function getOrgTree(): OrgTreeNode[] {
   if (!orgTreeMem) {
-    orgTreeMem = readJson(ORG_TREE_KEY, cloneOrgTree(DEFAULT_ORG_TREE));
+    const stored = readJson(ORG_TREE_KEY, cloneOrgTree(DEFAULT_ORG_TREE));
+    const demoNames: Record<string, string> = {
+      'org-gy': '重庆旅游云信息科技有限公司',
+      'org-cq': '重庆数字文创产业发展有限公司',
+      'org-wl': '西部文旅运营服务有限公司',
+    };
+    const next = stored.map((node) =>
+      demoNames[node.key] ? { ...node, title: demoNames[node.key] } : node,
+    );
+    if (!next.some((node) => node.key === 'system-level')) {
+      next.unshift({ key: 'system-level', title: '系统级账号', type: '组织' });
+    }
+    orgTreeMem = next;
+    writeJson(ORG_TREE_KEY, orgTreeMem);
   }
   return orgTreeMem;
 }
@@ -769,9 +922,76 @@ export function saveOrgTree(list: OrgTreeNode[]) {
   writeJson(ORG_TREE_KEY, list);
 }
 
+function findOrgCompanyKey(nodes: OrgTreeNode[], key: string, parent?: OrgTreeNode): string | undefined {
+  for (const node of nodes) {
+    if (node.key === key) return (parent || node).key;
+    if (node.children?.length) {
+      const found = findOrgCompanyKey(node.children, key, parent || node);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+export function getOrgCompanyId(orgKey: string): string | undefined {
+  return findOrgCompanyKey(getOrgTree(), orgKey);
+}
+
+export function isSuperAdmin(actor?: string | { username?: string; access?: string }) {
+  const username = typeof actor === 'string' ? actor : actor?.username;
+  const access = typeof actor === 'string' ? undefined : actor?.access;
+  return username === 'admin' || access === 'admin';
+}
+
+export function getUsersForActor(
+  actor?: string,
+  access?: string,
+  targetCompanyId?: string,
+): SystemUser[] {
+  const all = [...getUsers()];
+  if (isSuperAdmin({ username: actor, access })) {
+    return targetCompanyId ? all.filter((u) => u.companyId === targetCompanyId) : all;
+  }
+  const companyId = findUserByUsername(actor || '')?.companyId;
+  if (!companyId) return all.filter((u) => u.username === actor);
+  return all.filter((u) => u.companyId === companyId);
+}
+
+export function getOrgTreeForActor(actor?: string, access?: string): OrgTreeNode[] {
+  const tree = cloneOrgTree(getOrgTree());
+  if (isSuperAdmin({ username: actor, access })) return tree;
+  const companyId = findUserByUsername(actor || '')?.companyId;
+  return companyId ? tree.filter((node) => node.key === companyId) : [];
+}
+
+export function getOrgKeysForActor(actor?: string, access?: string): Set<string> {
+  const keys = new Set<string>();
+  const walk = (nodes: OrgTreeNode[]) => nodes.forEach((node) => {
+    keys.add(node.key);
+    if (node.children?.length) walk(node.children);
+  });
+  walk(getOrgTreeForActor(actor, access));
+  return keys;
+}
+
+const LEGACY_PERSON_USERS: Record<string, { userId: string; username: string }> = {
+  p1: { userId: 'u-demo', username: 'demo' },
+  p2: { userId: 'u-ops', username: 'ops' },
+  p3: { userId: 'u-wang', username: 'WangSiyi' },
+  p4: { userId: 'u-college', username: 'college' },
+  p5: { userId: 'u-jiang', username: 'JiangYajuan' },
+};
+
 export function getOrgPersons(): OrgPerson[] {
   if (!orgPersonMem) {
-    orgPersonMem = readJson(ORG_PERSONS_KEY, DEFAULT_ORG_PERSONS.map((p) => ({ ...p })));
+    orgPersonMem = readJson(ORG_PERSONS_KEY, DEFAULT_ORG_PERSONS.map((p) => ({ ...p }))).map((person) => ({
+      ...person,
+      ...(person.userId || !LEGACY_PERSON_USERS[person.id] ? {} : LEGACY_PERSON_USERS[person.id]),
+    }));
+    if (!orgPersonMem.some((person) => person.userId === 'u-admin')) {
+      orgPersonMem = [{ ...DEFAULT_ORG_PERSONS[0] }, ...orgPersonMem];
+    }
+    writeJson(ORG_PERSONS_KEY, orgPersonMem);
   }
   return orgPersonMem;
 }
@@ -970,7 +1190,7 @@ export function appendAudit(actor: string, action: string, detail?: string) {
   const logs = getAuditLogs();
   const row: AuditLog = {
     id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    at: localDateTime(),
     actor,
     action,
     detail,
@@ -1004,34 +1224,57 @@ export function isAdminUsername(username?: string) {
   return user?.roleId === 'admin';
 }
 
-/** 创建人可选的审批人列表（已按自审开关过滤） */
-export function getApproverOptionsForCreator(creatorUsername: string): string[] {
-  const user = findUserByUsername(creatorUsername);
+/** 兼容历史数据：记录的可能是账号也可能是姓名 */
+function resolveUserRef(value: string) {
+  const key = String(value || '').trim();
+  if (!key) return undefined;
+  return findUserByUsername(key) || getUsers().find((u) => u.name === key);
+}
+
+/** 创建人可选的审批人：创建人所属公司在组织架构内的在职成员（不允许自审时排除自己） */
+export function getApproverOptionsForCreator(
+  creatorUsername: string,
+  targetCompanyId?: string,
+): string[] {
+  const user = resolveUserRef(creatorUsername);
   if (!user) return [];
-  let list = [...(user.approverIds || [])];
-  if (user.allowSelfApprove) {
-    if (!list.includes(user.username)) list = [user.username, ...list];
-  } else {
-    list = list.filter((x) => x !== user.username);
-  }
-  return list.filter((uname) => {
+  const companyId = targetCompanyId || user.companyId;
+  const staff = getOrgPersons()
+    .filter((p) => p.status !== '离职')
+    .filter((p) => {
+      const cid = getOrgCompanyId(p.orgKey);
+      return companyId ? cid === companyId : !cid;
+    })
+    .map((p) => String(p.username || ''))
+    .filter(Boolean);
+  const allowed = new Set<string>();
+  staff.forEach((uname) => {
     const u = findUserByUsername(uname);
-    return u && u.status === '启用';
+    if (!u || u.status !== '启用') return;
+    if (!user.allowSelfApprove && u.username === user.username) return;
+    allowed.add(u.username);
   });
+  // 组织架构尚未维护成员时，按公司账号兜底，避免下拉为空
+  if (!allowed.size) {
+    getUsers()
+      .filter((u) => u.status === '启用' && (companyId ? u.companyId === companyId : !u.companyId))
+      .forEach((u) => allowed.add(u.username));
+  }
+  return [...allowed];
 }
 
 export function validateActivityApprover(creatorUsername: string, approver: string) {
-  if (!approver) return '请选择审批人';
-  const user = findUserByUsername(creatorUsername);
+  const raw = String(approver || '').trim();
+  if (!raw) return '请选择审批人';
+  const user = resolveUserRef(creatorUsername);
   if (!user) return '创建人账号不存在，请重新登录';
-  const options = getApproverOptionsForCreator(creatorUsername);
-  if (!options.length) {
-    return '请先在用户管理中为当前账号配置「审批人」';
+  const target = resolveUserRef(raw);
+  if (!target || target.status !== '启用') return '审批人不存在或账号已停用';
+  const companyId = user.companyId;
+  if (companyId ? target.companyId !== companyId : !!target.companyId) {
+    return '审批人需与创建人属于同一组织';
   }
-  if (!options.includes(approver)) {
-    return '审批人不在您的可选名单中';
-  }
-  if (!user.allowSelfApprove && approver === creatorUsername) {
+  if (!user.allowSelfApprove && target.username === user.username) {
     return '当前账号不允许自己审批';
   }
   return null;
@@ -1241,3 +1484,71 @@ export function getMenuOverrides() {
 export function saveMenuOverrides(_list: unknown) {
   // no-op：已改为全树存储
 }
+
+/**
+ * 组织目录一次性校准（修正浏览器里已存的数据）：
+ * 1) 下线「人力资源部」，原部门人员并入研发部；
+ * 2) 王思怡 → 王斯轶、蒋雅娟 → 姜亚娟，并归入重庆旅游云信息科技有限公司研发部。
+ */
+const ORG_FIX_KEY = 'dmp-system-org-fix-v1';
+
+function dropOrgNode(nodes: OrgTreeNode[], key: string): OrgTreeNode[] {
+  return nodes
+    .filter((n) => n.key !== key)
+    .map((n) => (n.children?.length ? { ...n, children: dropOrgNode(n.children, key) } : n));
+}
+
+function migrateOrgDirectory() {
+  if (!canUseStorage() || localStorage.getItem(ORG_FIX_KEY)) return;
+  try {
+    const users = readJson<SystemUser[] | null>(USERS_KEY, null);
+    if (users?.length) {
+      writeJson(
+        USERS_KEY,
+        users.map((u) => {
+          if (u.username === 'WangSiyi') {
+            return { ...u, name: '王斯轶', companyId: 'org-gy', departmentId: 'dept-gy-rd' };
+          }
+          if (u.username === 'JiangYajuan') {
+            return { ...u, name: '姜亚娟', companyId: 'org-gy', departmentId: 'dept-gy-rd' };
+          }
+          if (u.departmentId === 'dept-gy-hr') {
+            return { ...u, departmentId: 'dept-gy-rd' };
+          }
+          return u;
+        }),
+      );
+    }
+    const tree = readJson<OrgTreeNode[] | null>(ORG_TREE_KEY, null);
+    if (tree?.length) {
+      writeJson(ORG_TREE_KEY, dropOrgNode(tree, 'dept-gy-hr'));
+    }
+    const persons = readJson<OrgPerson[] | null>(ORG_PERSONS_KEY, null);
+    if (persons?.length) {
+      writeJson(
+        ORG_PERSONS_KEY,
+        persons.map((p) => {
+          const next: OrgPerson = { ...p };
+          if (p.orgKey === 'dept-gy-hr') next.orgKey = 'dept-gy-rd';
+          if (p.username === 'WangSiyi' || p.name === '王思怡' || p.name === '王市场') {
+            next.orgKey = 'dept-gy-rd';
+            next.name = '王斯轶';
+          }
+          if (p.username === 'JiangYajuan' || p.name === '蒋雅娟' || p.name === '钱营销') {
+            next.orgKey = 'dept-gy-rd';
+            next.name = '姜亚娟';
+          }
+          return next;
+        }),
+      );
+    }
+    usersMem = null;
+    orgTreeMem = null;
+    orgPersonMem = null;
+    localStorage.setItem(ORG_FIX_KEY, '1');
+  } catch {
+    /* 迁移失败则回落默认数据 */
+  }
+}
+
+migrateOrgDirectory();

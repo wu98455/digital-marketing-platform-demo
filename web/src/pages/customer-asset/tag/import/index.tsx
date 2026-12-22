@@ -31,7 +31,7 @@ const TaggedImportPage: React.FC = () => {
       valueType: 'select',
       valueEnum: {
         全部平台: { text: '全部平台' },
-        文旅惠: { text: '文旅惠' },
+        文旅荟: { text: '文旅荟' },
         惠游重庆: { text: '惠游重庆' },
       },
     },

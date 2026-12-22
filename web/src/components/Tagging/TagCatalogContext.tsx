@@ -3,6 +3,7 @@ import {
   CAMPAIGN_TAG_CATALOG,
   CUSTOMER_TAG_CATALOG,
   PRODUCT_TAG_CATALOG,
+  isPresetTagGroup,
 } from './catalogs';
 import type { TagGroup, TagItem } from './types';
 import { tagKey } from './types';
@@ -69,6 +70,10 @@ export const TagCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         err = '分类不存在';
         return prev;
       }
+      if (kind === 'customer' && isPresetTagGroup(from)) {
+        err = `「${from}」为预设分类，不可改名`;
+        return prev;
+      }
       if (nextName !== from && prev[kind].some((g) => g.group === nextName)) {
         err = '分类已存在';
         return prev;
@@ -89,6 +94,10 @@ export const TagCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const hit = prev[kind].find((g) => g.group === name);
       if (!hit) {
         err = '分类不存在';
+        return prev;
+      }
+      if (kind === 'customer' && isPresetTagGroup(name)) {
+        err = `「${name}」为预设分类，不可删除`;
         return prev;
       }
       if ((hit.tags || []).length > 0) {
@@ -118,7 +127,7 @@ export const TagCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         g.group === group ? { ...g, tags: [...g.tags, t] } : g,
       );
       if (!list.some((g) => g.group === group)) {
-        err = '分组不存在';
+        err = '分类不存在';
         return prev;
       }
       return { ...prev, [kind]: list };

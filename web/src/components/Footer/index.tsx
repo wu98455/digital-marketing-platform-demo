@@ -69,7 +69,7 @@ const Footer: React.FC = () => {
 
   return (
     <div className={styles.footer}>
-      <div className={styles.copyright}>数字营销平台 &copy; {year}</div>
+      <div className={styles.copyright}>旅游云数字营销平台 &copy; {year} 重庆旅游云信息科技有限公司</div>
       <div className={styles.meta}>
         <span className={styles.group}>
           <span className={styles.label}>ver</span>
