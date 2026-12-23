@@ -4,12 +4,10 @@ import type { ProColumns, ProFormInstance } from '@ant-design/pro-components';
 import { history, request, useLocation, useModel, useParams } from '@umijs/max';
 import {
   Button,
-  Checkbox,
   Empty,
   Form,
   Input,
   Modal,
-  Select,
   Space,
   Tabs,
   Tag,
@@ -315,7 +313,6 @@ const ActivityReportPage: React.FC = () => {
     { tag: string; description?: string; count?: number }[]
   >([]);
   const [secondaryTagSelected, setSecondaryTagSelected] = useState<string[]>([]);
-  const [secondaryTagCenters, setSecondaryTagCenters] = useState<string[]>([]);
   const [secondaryTagSearch, setSecondaryTagSearch] = useState('');
   const [secondaryTagLoading, setSecondaryTagLoading] = useState(false);
   const [createSecondaryTagOpen, setCreateSecondaryTagOpen] = useState(false);
@@ -755,11 +752,8 @@ const ActivityReportPage: React.FC = () => {
       message.warning('请先勾选要打标的人员');
       return;
     }
-    const centers = collectSelectedCenters();
     setSecondaryTagSelected([]);
     setSecondaryTagSearch('');
-    // 只有一个平台时默认选中，多平台需用户自行指定
-    setSecondaryTagCenters(centers.length === 1 ? centers : []);
     setCreatedSecondaryTags([]);
     setTagName('');
     setTagNameError(undefined);
@@ -788,7 +782,7 @@ const ActivityReportPage: React.FC = () => {
           description: tagRemark.trim(),
           activityName: data?.name || id || '营销活动',
           creator: initialState?.currentUser?.username || 'demo',
-          centers: secondaryTagCenters.length ? secondaryTagCenters : data?.centers || [],
+          centers: collectSelectedCenters().length ? collectSelectedCenters() : data?.centers || [],
           count: 0,
         },
       },
@@ -816,10 +810,6 @@ const ActivityReportPage: React.FC = () => {
   };
 
   const submitSecondaryTag = async () => {
-    if (!secondaryTagCenters.length) {
-      message.warning('请选择打标平台');
-      return;
-    }
     if (!secondaryTagSelected.length) {
       message.warning('请选择或新增二次打标标签');
       return;
@@ -828,6 +818,7 @@ const ActivityReportPage: React.FC = () => {
       message.warning('请先勾选要打标的人员');
       return;
     }
+    const centers = collectSelectedCenters().length ? collectSelectedCenters() : data?.centers || [];
     for (const tag of secondaryTagSelected) {
       const res = await request<{ success?: boolean; errorMessage?: string }>(
         '/api/tag-center/secondary-tags/apply',
@@ -836,7 +827,7 @@ const ActivityReportPage: React.FC = () => {
           data: {
             tag,
             activityName: data?.name || id || '营销活动',
-            centers: secondaryTagCenters,
+            centers,
             count: selectedCount,
             selectionToken,
             excludeMemberIds: excludedMemberIds,
@@ -857,13 +848,6 @@ const ActivityReportPage: React.FC = () => {
       history.push('/tag-center/list?tab=all');
     }
   };
-
-  /** 当前勾选人员涉及的平台（弹窗内平台下拉选项） */
-  const secondaryTagCenterOptions = useMemo(
-    () => collectSelectedCenters(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [members, selectedKeys, isAllFilteredSelection, data],
-  );
 
   const filteredSecondaryTags = useMemo(() => {
     const keyword = secondaryTagSearch.trim().toLocaleLowerCase();
@@ -1239,43 +1223,6 @@ const ActivityReportPage: React.FC = () => {
         destroyOnHidden
         width={560}
       >
-        <div
-          style={{
-            marginBottom: 6,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span style={{ fontWeight: 500 }}>
-            <span style={{ color: '#ff4d4f', marginRight: 4 }}>*</span>打标平台
-          </span>
-          <Checkbox
-            checked={
-              secondaryTagCenterOptions.length > 0 &&
-              secondaryTagCenters.length === secondaryTagCenterOptions.length
-            }
-            indeterminate={
-              secondaryTagCenters.length > 0 &&
-              secondaryTagCenters.length < secondaryTagCenterOptions.length
-            }
-            onChange={(event) =>
-              setSecondaryTagCenters(event.target.checked ? [...secondaryTagCenterOptions] : [])
-            }
-          >
-            全选（共 {secondaryTagCenterOptions.length} 个）
-          </Checkbox>
-        </div>
-        <Select
-          mode="multiple"
-          allowClear
-          style={{ width: '100%', marginBottom: 16 }}
-          value={secondaryTagCenters}
-          onChange={(next) => setSecondaryTagCenters(next)}
-          options={secondaryTagCenterOptions.map((center) => ({ label: center, value: center }))}
-          placeholder="请选择该标签归属的平台（可多选）"
-          maxTagCount="responsive"
-        />
         <Input.Search
           allowClear
           value={secondaryTagSearch}

@@ -74,8 +74,6 @@ export type MemberGroupFields = {
   age?: OpValue;
   constellations?: string[];
   regionPath?: string[][];
-  /** 省会：只选省级行政区，下拉值取 REGION_CASCADE 顶层 */
-  provinces?: string[];
   registrationRange?: DualModeTimeValue;
   regChannelCode?: string;
   regChannelName?: string;
@@ -799,12 +797,6 @@ export const REGION_CASCADE: CascadeOption[] = [
     ],
   },
 ];
-
-/** 省会筛选项：只取地区级联的省级节点（省 / 直辖市） */
-export const REGION_PROVINCE_OPTIONS = REGION_CASCADE.map((item) => ({
-  label: item.label,
-  value: item.value,
-}));
 
 export const PAY_TYPE_OPTIONS = ['微信支付', '支付宝', '储值卡', '线下支付', '其它'].map((v) => ({
   label: v,

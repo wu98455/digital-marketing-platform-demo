@@ -352,7 +352,7 @@ const CustomerViewPage: React.FC = () => {
               label={
                 <TitleWithTip
                   title="消费金额（元）"
-                  tip="该用户在所有平台下单金额总和"
+                  tip="历史累计消费金额（包含取消交易和待支付）"
                 />
               }
             >

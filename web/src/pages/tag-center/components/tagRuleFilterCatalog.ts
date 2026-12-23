@@ -235,7 +235,6 @@ export const DIM_FILTER_CATALOG: Partial<Record<ActiveDimKey, FilterOption[]>> =
     { key: 'age', label: '年龄' },
     { key: 'constellations', label: '星座' },
     { key: 'regionPath', label: '地区' },
-    { key: 'provinces', label: '省会' },
     { key: 'registrationRange', label: '注册时间' },
     { key: 'regChannelCode', label: '注册渠道编码' },
     { key: 'regChannelName', label: '注册渠道名称' },

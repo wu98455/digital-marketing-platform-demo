@@ -30,7 +30,6 @@ import {
   RECHARGE_OPERATION_TYPE_OPTIONS,
   RECHARGE_TYPE_OPTIONS,
   REGION_CASCADE,
-  REGION_PROVINCE_OPTIONS,
   emptyBuilderGroup,
   newRuleId,
   normalizeTagRuleConditions,
@@ -547,24 +546,6 @@ const MemberFields: React.FC<{
             showCheckedStrategy={Cascader.SHOW_CHILD}
           />
         </div>
-      ) : null}
-      {show('provinces') ? (
-        <ProFormSelect
-          label={fieldLabel('省会', rm('provinces'))}
-          mode="multiple"
-          options={REGION_PROVINCE_OPTIONS}
-          fieldProps={{
-            allowClear: true,
-            showSearch: true,
-            optionFilterProp: 'label',
-            placeholder: '请选择省',
-            value: g.provinces,
-            onChange: (v: string[] | undefined) =>
-              onPatch({ provinces: v?.length ? v : undefined }),
-            style: { width: 220 },
-            maxTagCount: 'responsive',
-          }}
-        />
       ) : null}
       {show('registrationRange')
         ? dualModeField('注册时间', g.registrationRange, (registrationRange) =>
